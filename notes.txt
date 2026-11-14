@@ -104,3 +104,17 @@ STEP 1 (no flicker + edge crop), 2026-11-14
   (9+ scroll bands = cinema).
 - "Feels 2x fast": the recording says otherwise: new session 600 frames
   every 10.0 s = exactly 60 fps, same as the first session.
+
+STEP 2 (flash limit for lightning), 2026-11-14
+- Lightning palette: entries 0, 5, 6 jump black -> $20/$10 (and 10 darkens
+  $17 -> $07) for 6 frames, a grey afterglow ($10) for ~6 more, in bursts;
+  the sky colour (entry 1) keeps colour-cycling ($3c/$31/$32/$33) meanwhile.
+- Detection: in one frame 1-5 drawn background colours change, at least
+  one jumps 2+ brightness steps, and 3+ colours were already lit. Ends when
+  no colour is brighter than before the flash (max 150 frames).
+- Simulated on all 268 recorded segments: triggers ONLY in 40-46 (the dark
+  forest lightning stage). No false triggers on fade-ins, stage loads,
+  boss hits or cinema scenes.
+- Menu: Picture > Lightning flashes: Off / Gentle glow (default) / Soft / None.
+- "No sprite flicker" Off now also goes through the redraw while a flash is
+  limited, with the NES's own 8-per-line sprites (same picture as the NES).
