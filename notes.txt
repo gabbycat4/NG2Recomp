@@ -104,3 +104,24 @@ STEP 1 (no flicker + edge crop), 2026-11-14
   (9+ scroll bands = cinema).
 - "Feels 2x fast": the recording says otherwise: new session 600 frames
   every 10.0 s = exactly 60 fps, same as the first session.
+
+LIGHTNING FLASHES MUST STAY (decision 2026-11-14)
+- A flash limiter was built (detected the lightning cleanly, only in the
+  dark forest stage) and removed after play-testing: in that stage the
+  lightning is what lets you SEE the level. Softening it hides the
+  platforms. Do not soften these flashes. (Code kept in git history:
+  commit 8327a34, reverted by the next commit.)
+
+STEP 3 (smooth motion v1), 2026-11-14
+- PresentRate 120/180/240 (menu: Smooth motion > Pictures per second; default
+  60). DD2 v1 pacing: no emulation thread (present_from_snapshot off).
+- Every scroll band glides on its own, drawn 1/60 s behind like DD2/BOS:
+  band x shown = x_now - step * (1 - phase). Bands matched to last frame by
+  their first line; steps over 8 px not glided; cinema (9+ bands) never.
+- CharGlide (default on): BOS's player glide, matched in world coordinates
+  (screen + the playfield's step). A sprite's shift = (camera step - its
+  world step) * (1 - phase): Ryu running with the camera stays put, still
+  enemies move with the scenery. Unsure sprites stay where the game put them.
+- Not yet: vertical scrolling (climbing stages hop at 60), a low-lag mode.
+- Rewind turned off in build-play/config.ini (its snapshots slow a frame).
+- Test saves: Slot 01 = dark forest (lightning), Slot 02 = the train.

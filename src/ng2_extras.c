@@ -17,6 +17,23 @@
  *                 frame), 1 (default) lower on screen in front, ties by X,
  *                 tile and attributes, never by slot.
  *
+ *   Smooth motion [Game] PresentRate (0 = 60, or 120/180/240): extra
+ *                 pictures between the NES's frames. Every scroll band (the
+ *                 HUD, the playfield, each layer of the train) glides on its
+ *                 own from its previous position to its current one (drawn
+ *                 up to 1/60 s behind the game, like DD2 and Blades of
+ *                 Steel). Steps above 8 px (a jump or a new screen) are not
+ *                 glided; cinema scenes never are. The gap a band leaves at
+ *                 its edge (at most 8 px) is under the edge crop.
+ *                 [Game] CharGlide (default 1): characters glide too. Each
+ *                 frame every sprite is matched to the same tile in the
+ *                 previous frame, touching sprites are grouped into
+ *                 characters, and a character glides only when 70% of its
+ *                 matched pieces agree on one movement. Unsure ones stay
+ *                 where the game put them on screen. 0: every sprite stays
+ *                 where the game put it on screen.
+ *                 Vertical scrolling is not glided yet.
+ *
  *   Picture size  [Game] PresentScale (default 4): the picture is always
  *                 drawn at this many times the NES size (constant, so the
  *                 window never changes size when features change).
@@ -48,6 +65,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 enum {
     NES_W = 256,
@@ -67,6 +85,9 @@ static Crop s_crop_saved = NG2_DEFAULT_CROP, s_crop = NG2_DEFAULT_CROP;
 static int  s_unlimit_saved = 1, s_unlimit = 1;
 static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
+static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
+static int  s_glide_saved = 1, s_glide = 1;
+static CycHostExtras s_extras;                     /* defined at the end */
 
 static FILE *s_scroll_log, *s_oam_log, *s_ppu_log;
 static long  s_frame;
@@ -224,12 +245,246 @@ static int count_bands(void)
     return bands;
 }
 
+
+/* ---- smooth motion: scroll bands and character glide ---- */
+enum { MAX_PF_BANDS = 8, SMOOTH_MAX_STEP = 8, GL_REACH = 10, GL_AGREE = 70 };
+typedef struct { int start, x; bool on; } Band;
+static Band   s_band[MAX_PF_BANDS], s_band_prev[MAX_PF_BANDS];
+static int    s_nband, s_nband_prev;           /* 0: nothing to glide (cinema, or the first frame) */
+static int    s_band_dx[MAX_PF_BANDS];
+static int8_t s_line_band[NES_H];               /* band of each line, -1 none */
+static int    s_cam_dx;                         /* the playfield's (largest band's) step */
+static double s_phase;                          /* how far into the frame this picture is, 0-1 */
+
+static int wrap_step(int d, int span) { d %= span; if (d < 0) d += span; return d >= span / 2 ? d - span : d; }
+static int step_x(int d)   /* across 512, or 256 for a band that wraps there: the shorter */
+{
+    int a = wrap_step(d, 512), b = wrap_step(d, 256);
+    return abs(b) < abs(a) ? b : a;
+}
+
+static void bands_frame(void)
+{
+    memcpy(s_band_prev, s_band, sizeof(s_band));
+    s_nband_prev = s_nband;
+    s_nband = 0;
+    s_cam_dx = 0;
+    memset(s_line_band, -1, sizeof(s_line_band));
+    int starts[NES_H], n = 0;
+    for (int y = 0; y < NES_H; ++y) {
+        bool on = cyc_render_line_mask(y) & 0x08;
+        if (y == 0 || (on ? !continues(y) : (cyc_render_line_mask(y - 1) & 0x08) != 0)) starts[n++] = y;
+    }
+    if (n > MAX_PF_BANDS || n >= CINEMA_BANDS) return;
+    int biggest = -1, most = 0;
+    for (int b = 0; b < n; ++b) {
+        int y0 = starts[b], y1 = b + 1 < n ? starts[b + 1] : NES_H;
+        bool on = cyc_render_line_mask(y0) & 0x08;
+        s_band[b] = (Band){ y0, on ? cyc_render_line_scroll_x(y0) : 0, on };
+        s_band_dx[b] = 0;
+        for (int j = 0; j < s_nband_prev && on; ++j)
+            if (s_band_prev[j].on && s_band_prev[j].start == y0) {
+                int d = step_x(s_band[b].x - s_band_prev[j].x);
+                s_band_dx[b] = abs(d) <= SMOOTH_MAX_STEP ? d : 0;
+            }
+        for (int y = y0; y < y1; ++y) s_line_band[y] = (int8_t)b;
+        if (on && y1 - y0 > most) { most = y1 - y0; biggest = b; }
+    }
+    s_nband = n;
+    if (biggest >= 0) s_cam_dx = s_band_dx[biggest];
+}
+
+typedef struct { uint8_t y, tile, attr, x; } GlSprite;
+static GlSprite s_gl_prev[64];
+static int      s_gl_prev_n, s_gliding;
+static int8_t   s_gdx[64], s_gdy[64];    /* per slot: its character's movement in the world this frame */
+static bool     s_gl_ok[64];
+
+static int gl_find(int *parent, int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+static bool touching(const uint8_t *a, const uint8_t *b, int h)
+{
+    return abs((int)a[3] - (int)b[3]) <= 8 && abs((int)a[0] - (int)b[0]) <= h;
+}
+
+/* Blades of Steel's player glide, matched in world coordinates (screen
+ * position plus the playfield's step). */
+static void glide_frame(bool on, int dx)
+{
+    const uint8_t *oam = cyc_render_oam();
+    memset(s_gdx, 0, sizeof(s_gdx));
+    memset(s_gdy, 0, sizeof(s_gdy));
+    memset(s_gl_ok, 0, sizeof(s_gl_ok));
+    s_gliding = 0;
+    int vis[64], nv = 0;
+    for (int slot = 0; slot < 64; ++slot) if (oam[slot * 4] < 0xEF) vis[nv++] = slot;
+    if (on) {
+        int mx[64], my[64];
+        bool has[64];
+        for (int i = 0; i < nv; ++i) {
+            const uint8_t *o = oam + vis[i] * 4;
+            int bd = 1 << 30;
+            has[i] = false;
+            for (int j = 0; j < s_gl_prev_n; ++j) {
+                const GlSprite *p = &s_gl_prev[j];
+                if (p->tile != o[1] || ((p->attr ^ o[2]) & 0xC0)) continue;
+                int ex = o[3] - p->x + dx, ey = o[0] - p->y;
+                if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
+                int d = abs(ex) + abs(ey);
+                if (d < bd) { bd = d; mx[i] = ex; my[i] = ey; has[i] = true; }
+            }
+        }
+        int parent[64];
+        int h = cyc_render_line_sprite16(120) ? 16 : 8;
+        for (int i = 0; i < nv; ++i) parent[i] = i;
+        for (int i = 0; i < nv; ++i)
+            for (int j = i + 1; j < nv; ++j)
+                if (touching(oam + vis[i] * 4, oam + vis[j] * 4, h)) parent[gl_find(parent, i)] = gl_find(parent, j);
+        for (int r = 0; r < nv; ++r) {
+            if (gl_find(parent, r) != r) continue;
+            int m = 0, top = -1, topn = 0;
+            for (int i = 0; i < nv; ++i) {
+                if (gl_find(parent, i) != r || !has[i]) continue;
+                ++m;
+                int k = 0;
+                for (int j = 0; j < nv; ++j)
+                    if (gl_find(parent, j) == r && has[j] && mx[j] == mx[i] && my[j] == my[i]) ++k;
+                if (k > topn) { topn = k; top = i; }
+            }
+            if (!m || topn * 100 < m * GL_AGREE) continue;
+            for (int i = 0; i < nv; ++i) {
+                if (gl_find(parent, i) != r) continue;
+                s_gdx[vis[i]] = (int8_t)mx[top];
+                s_gdy[vis[i]] = (int8_t)my[top];
+                s_gl_ok[vis[i]] = true;
+                s_gliding += mx[top] || my[top];
+            }
+        }
+    }
+    s_gl_prev_n = 0;
+    for (int i = 0; i < nv; ++i) {
+        const uint8_t *o = oam + vis[i] * 4;
+        s_gl_prev[s_gl_prev_n++] = (GlSprite){ o[0], o[1], o[2], o[3] };
+    }
+}
+
+static void smooth_reset(void)
+{
+    s_nband = s_nband_prev = 0;
+    s_gl_prev_n = 0;
+    s_cam_dx = 0;
+    s_phase = 0;
+}
+
+/* The frame's sprites and the PPU state they need, copied when the picture
+ * is prepared, for the in-between pictures. */
+static uint8_t  s_snap_oam[256], s_snap_chr[0x2000];
+static uint8_t  s_snap_mask[NES_H], s_snap_tall[NES_H];
+static uint16_t s_snap_table[NES_H];
+static uint32_t s_snap_col[16];
+static uint8_t  s_big_op[NES_W * SCALE_MAX * NES_H * SCALE_MAX];
+static uint8_t  s_taken[NES_W * SCALE_MAX * NES_H * SCALE_MAX];
+
+static void snapshot_sprites(void)
+{
+    memcpy(s_snap_oam, cyc_render_oam(), sizeof(s_snap_oam));
+    for (int a = 0; a < 0x2000; ++a) s_snap_chr[a] = cyc_render_chr((uint16_t)a);
+    for (int y = 0; y < NES_H; ++y) {
+        s_snap_mask[y] = cyc_render_line_mask(y);
+        s_snap_tall[y] = cyc_render_line_sprite16(y);
+        s_snap_table[y] = cyc_render_line_sprite_table(y);
+    }
+    for (int i = 0; i < 16; ++i) s_snap_col[i] = cyc_render_color(16 + i);
+}
+
+static int floordiv(int a, int k) { return a >= 0 ? a / k : -((-a + k - 1) / k); }
+
+/* An in-between picture (or the frame's own, phase 0): every band shifted
+ * back by the part of its step still to come, then every sprite over it. */
+static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
+{
+    double q = 1.0 - s_phase;
+    for (int y = 0; y < oh; ++y) {
+        uint32_t *o = out + (size_t)y * (size_t)ow;
+        uint8_t *bo = s_big_op + (size_t)y * (size_t)ow;
+        if (y % k) {                               /* the same native line as the row above */
+            memcpy(o, o - ow, (size_t)ow * sizeof(*o));
+            memcpy(bo, bo - ow, (size_t)ow);
+            continue;
+        }
+        int yn = c.top + y / k;
+        int b = s_line_band[yn];
+        int ko = b >= 0 ? (int)lround(s_band_dx[b] * q * k) : 0;
+        const uint32_t *bg = s_bg + yn * NES_W;
+        const uint8_t *op = s_bgop + yn * NES_W;
+        int g = c.left * k - ko;
+        int sx = floordiv(g, k), rem = g - sx * k;
+        for (int x = 0; x < ow; ++x) {
+            int cx = sx < 0 ? 0 : sx >= NES_W ? NES_W - 1 : sx;
+            o[x] = bg[cx];
+            bo[x] = op[cx];
+            if (++rem == k) { rem = 0; ++sx; }
+        }
+    }
+    memset(s_taken, 0, (size_t)ow * (size_t)oh);
+    for (int i = 0; i < s_nslots; ++i) {
+        int slot = s_slots[i];
+        const uint8_t *o = s_snap_oam + slot * 4;
+        int ytop = o[0] + 1;
+        int ln = clampi(ytop, 0, NES_H - 1);
+        if (!(s_snap_mask[ln] & 0x10)) continue;
+        bool tall = s_snap_tall[ln];
+        uint16_t table = s_snap_table[ln];
+        int rows = tall ? 16 : 8;
+        double gx = 0, gy = 0;
+        if (s_glide && s_gl_ok[slot]) {           /* its world movement, behind; the camera's, ahead */
+            gx = (s_cam_dx - s_gdx[slot]) * q;
+            gy = -s_gdy[slot] * q;
+        }
+        int x0 = o[3] * k + (int)lround(gx * k) - c.left * k;
+        int y0 = ytop * k + (int)lround(gy * k) - c.top * k;
+        unsigned attr = o[2];
+        for (int r = 0; r < rows; ++r) {
+            int row = (attr & 0x80) ? rows - 1 - r : r;
+            uint16_t pattern = sprite_pattern(o, tall, table, row);
+            uint8_t lo = s_snap_chr[(pattern + (row & 7)) & 0x1FFF];
+            uint8_t hi = s_snap_chr[(pattern + (row & 7) + 8) & 0x1FFF];
+            if (!(lo | hi)) continue;
+            for (int cc = 0; cc < 8; ++cc) {
+                int bit = (attr & 0x40) ? cc : 7 - cc;
+                int v = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+                if (!v) continue;
+                uint32_t colour = s_snap_col[(attr & 3) * 4 + v];
+                for (int yy = y0 + r * k; yy < y0 + (r + 1) * k; ++yy) {
+                    if (yy < 0 || yy >= oh) continue;
+                    for (int xx = x0 + cc * k; xx < x0 + (cc + 1) * k; ++xx) {
+                        if (xx < 0 || xx >= ow) continue;
+                        size_t at = (size_t)yy * (size_t)ow + (size_t)xx;
+                        if (s_taken[at]) continue;
+                        s_taken[at] = 1;
+                        if ((attr & 0x20) && s_big_op[at]) continue;
+                        out[at] = colour;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void present_phase(void *ctx, double phase)
+{
+    (void)ctx;
+    s_phase = phase;
+}
+
 static void prepare(void)
 {
     s_prepared = s_frame;
     s_have_comp = false;
     if (!grab_native()) return;
-    if (s_unlimit && count_bands() < CINEMA_BANDS) s_have_comp = compose(s_order);
+    if (count_bands() >= CINEMA_BANDS) return;           /* cinema: as the NES drew it */
+    bool smooth = s_present_rate > 60 && s_nband > 0;
+    if (s_unlimit || smooth) s_have_comp = compose(s_unlimit ? s_order : 0);
+    if (s_have_comp && smooth) snapshot_sprites();
 }
 
 static int s_plain;   /* --plain 1: the engine's own picture, as before step 1 */
@@ -245,6 +500,12 @@ static const uint32_t *present(void *ctx, int *width, int *height)
     Crop c = s_crop;
     int ow = (NES_W - c.left - c.right) * k, oh = (NES_H - c.top - c.bottom) * k;
     if (ow <= 0 || oh <= 0) return NULL;
+    if (s_have_comp && s_present_rate > 60 && s_nband > 0) {
+        draw_smooth(s_big, ow, oh, k, c);
+        *width = ow;
+        *height = oh;
+        return s_big;
+    }
     for (int y = 0; y < oh; ++y) {
         const uint32_t *row = src + (c.top + y / k) * NES_W + c.left;
         uint32_t *out = s_big + (size_t)y * (size_t)ow;
@@ -303,7 +564,11 @@ static void write_scroll(long f)
     int n = 0;
     for (int i = 0; i < 64; ++i) n += oam[i * 4] < 0xEF;
     int lines, bad = sprite_check(&lines);
-    fprintf(s_scroll_log, "%6ld  %2d  %2d  %2d %s  check %d/%d\n", f, n, busiest_line(), bands, buf, bad, lines);
+    char steps[MAX_PF_BANDS * 5 + 8] = "";
+    size_t sl = 0;
+    for (int b = 0; b < s_nband; ++b) sl += (size_t)snprintf(steps + sl, sizeof steps - sl, "%s%d", b ? "," : "", s_band_dx[b]);
+    fprintf(s_scroll_log, "%6ld  %2d  %2d  %2d %s  check %d/%d  steps %s  cam %d  glide %d\n", f, n, busiest_line(), bands, buf,
+            bad, lines, sl ? steps : "-", s_cam_dx, s_gliding);
 }
 
 static void write_ppu(long f)
@@ -351,6 +616,8 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "NoSpriteLimit"))  s_unlimit = s_unlimit_saved = v != 0;
     else if (!strcmp(key, "SpriteOrder"))    s_order = s_order_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "PresentScale"))   s_scale = s_scale_saved = clampi(v, 1, SCALE_MAX);
+    else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
+    else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     s_crop = s_crop_saved;
 }
 
@@ -364,6 +631,8 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "NoSpriteLimit = %d\n", s_unlimit_saved);
     fprintf(f, "SpriteOrder = %d\n", s_order_saved);
     fprintf(f, "PresentScale = %d\n", s_scale_saved);
+    fprintf(f, "PresentRate = %d\n", s_rate_saved);
+    fprintf(f, "CharGlide = %d\n", s_glide_saved);
 }
 
 static void power_on(void *ctx)
@@ -371,6 +640,7 @@ static void power_on(void *ctx)
     (void)ctx;
     s_frame = 0;
     s_prepared = -1;
+    smooth_reset();
     if (s_scroll_log) { fprintf(s_scroll_log, "# power on\n"); fflush(s_scroll_log); }
 }
 
@@ -378,6 +648,7 @@ static void state_loaded(void *ctx)
 {
     (void)ctx;
     s_prepared = -1;
+    smooth_reset();
     if (s_scroll_log) { fprintf(s_scroll_log, "# state loaded at frame %ld\n", s_frame); fflush(s_scroll_log); }
 }
 
@@ -385,6 +656,10 @@ static void frame_end(void *ctx)
 {
     (void)ctx;
     long f = s_frame++;
+    s_phase = 0;
+    s_extras.present_rate = (unsigned)s_present_rate;
+    bands_frame();
+    glide_frame(s_nband > 0, s_cam_dx);
     static bool capture_on;
     if (!capture_on) {
         cyc_render_capture_background(true);   /* whole from the next frame */
@@ -410,6 +685,8 @@ static const CycHostOption s_options[] = {
     { "--no-sprite-limit", true, "0|1: draw every sprite (no flicker) for this run" },
     { "--sprite-order",    true, "0|1: overlaps in the game's order / lower on screen in front" },
     { "--present-scale",   true, "K: picture scale 1-6 (default 4)" },
+    { "--present-rate",    true, "N: pictures per second, e.g. 120 or 180 (0: one per frame)" },
+    { "--char-glide",      true, "0|1: characters glide between frames (with --present-rate)" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
 
@@ -428,6 +705,12 @@ static bool option(void *ctx, const char *name, const char *value)
     if (!strcmp(name, "--overscan"))        return parse_crop(value, &s_crop);
     if (!strcmp(name, "--no-sprite-limit")) return parse_int(value, 0, 1, &s_unlimit);
     if (!strcmp(name, "--sprite-order"))    return parse_int(value, 0, 1, &s_order);
+    if (!strcmp(name, "--present-rate")) {
+        if (!parse_int(value, 0, 1000, &s_present_rate)) return false;
+        s_extras.present_rate = (unsigned)s_present_rate;
+        return true;
+    }
+    if (!strcmp(name, "--char-glide"))      return parse_int(value, 0, 1, &s_glide);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
     FILE **fp = !strcmp(name, "--scroll-log") ? &s_scroll_log
@@ -449,11 +732,21 @@ static bool option(void *ctx, const char *name, const char *value)
 #ifdef CYC_WITH_RECOMP_UI
 #include "recomp_runtime_ui.h"
 
+static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
+static const int RATE_VALUES[] = { 0, 120, 180, 240 };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
 static const Crop CROP_PRESETS[] = { { 0, 0, 0, 0 }, { 8, 8, 8, 8 }, { 12, 12, 12, 12 } };
 
 static const RecompRuntimeUiItem s_menu[] = {
+    { "ng2.rate", "Smooth motion", "Pictures per second",
+      "Extra pictures between the NES's 60 frames: the scenery (each layer of the train on its own) and "
+      "the characters glide a fraction of a pixel in each. 180 suits a 240 Hz FreeSync monitor.",
+      RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, RATE_CHOICES, 4, RATE_VALUES },
+    { "ng2.glide", "Smooth motion", "Character glide",
+      "With 120/180/240 pictures per second, Ryu and the enemies glide between the game's positions "
+      "instead of hopping. Off: they stay where the game put them on screen.",
+      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng2.unlimit", "Picture", "No sprite flicker",
       "Draws every sprite every frame instead of the NES's 8 per line, so enemies, Ryu and his "
       "shadow clones stop flickering.",
@@ -482,6 +775,11 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
 {
     (void)ctx;
     if (key_is(it, "ng2.unlimit")) *out = s_unlimit;
+    else if (key_is(it, "ng2.rate")) {
+        *out = 0;
+        for (int i = 0; i < 4; ++i) if (RATE_VALUES[i] == s_present_rate) *out = RATE_VALUES[i];
+    }
+    else if (key_is(it, "ng2.glide")) *out = s_glide;
     else if (key_is(it, "ng2.order")) *out = s_order;
     else if (key_is(it, "ng2.crop")) *out = crop_preset();
     else return 0;
@@ -492,6 +790,12 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
 {
     (void)ctx;
     if (key_is(it, "ng2.unlimit")) { s_unlimit = s_unlimit_saved = v != 0; s_prepared = -1; }
+    else if (key_is(it, "ng2.rate")) {
+        s_present_rate = s_rate_saved = clampi(v, 0, 1000);
+        s_extras.present_rate = (unsigned)s_present_rate;
+        s_prepared = -1;
+    }
+    else if (key_is(it, "ng2.glide")) s_glide = s_glide_saved = v != 0;
     else if (key_is(it, "ng2.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng2.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
@@ -505,6 +809,7 @@ static int menu_enabled(void *ctx, const RecompRuntimeUiItem *it)
 {
     (void)ctx;
     if (key_is(it, "ng2.order")) return s_unlimit;
+    if (key_is(it, "ng2.glide")) return s_present_rate > 60;
     return 1;
 }
 
@@ -522,6 +827,7 @@ static const RecompRuntimeUiCallbacks s_menu_callbacks = {
 
 static CycHostExtras s_extras = {
     .present         = present,
+    .present_phase   = present_phase,
     .load_setting    = load_setting,
     .save_settings   = save_settings,
     .power_on        = power_on,
