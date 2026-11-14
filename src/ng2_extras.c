@@ -17,18 +17,6 @@
  *                 frame), 1 (default) lower on screen in front, ties by X,
  *                 tile and attributes, never by slot.
  *
- *   Flash limit   [Game] FlashLimit: lightning makes the background flash
- *                 black -> white in bursts (3 x 6 frames, then ~30 frames,
- *                 every ~5.5 s). A flash = in one frame a few background
- *                 colours (5 of 13 or fewer) jump 2+ brightness steps up,
- *                 while the rest stay (a screen loading in changes nearly
- *                 all of them, so it is left alone). While it lasts, those
- *                 colours are drawn as a mix of their colour before the
- *                 flash and the flash colour: 0 off (as the game), 1
- *                 (default) gentle glow (rises over ~6 frames to 45%,
- *                 fades over ~12), 2 soft (25% at once), 3 none (no flash).
- *                 Cinema scenes are never changed.
- *
  *   Picture size  [Game] PresentScale (default 4): the picture is always
  *                 drawn at this many times the NES size (constant, so the
  *                 window never changes size when features change).
@@ -79,8 +67,6 @@ static Crop s_crop_saved = NG2_DEFAULT_CROP, s_crop = NG2_DEFAULT_CROP;
 static int  s_unlimit_saved = 1, s_unlimit = 1;
 static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
-enum { FLASH_OFF, FLASH_GLOW, FLASH_SOFT, FLASH_NONE, FLASH_MODES };
-static int  s_flash_saved = FLASH_GLOW, s_flash = FLASH_GLOW;
 
 static FILE *s_scroll_log, *s_oam_log, *s_ppu_log;
 static long  s_frame;
@@ -111,111 +97,6 @@ static int busiest_line(void)
     return most;
 }
 
-
-
-/* ---- flash limit (FlashLimit) ---- */
-enum { FL_MAX_CHANGED = 5, FL_MAX_FRAMES = 150, FL_MIN_LIT = 3 };
-static const double FL_GLOW_CAP = 0.45, FL_GLOW_RISE = 0.08, FL_GLOW_FALL = 0.04, FL_SOFT = 0.25;
-static uint8_t  s_fl_prev[16];          /* last frame's background palette */
-static uint8_t  s_fl_base[16];          /* the colours before the flash */
-static uint8_t  s_fl_hot[16];           /* the flash's colours (kept while it fades) */
-static bool     s_fl_hotv[16];          /* s_fl_hot[i] holds a flash colour */
-static bool     s_fl_active, s_fl_have_prev;
-static int      s_fl_frames;
-static double   s_fl_level;             /* how much of the flash colour shows, 0-1 */
-static uint32_t s_fl_from[16], s_fl_to[16];
-static int      s_fl_map;               /* colours to swap in the background this frame */
-
-/* NES colour brightness step: -1 for the blacks, else the row 0-3. */
-static int nes_lum(uint8_t v) { v &= 0x3F; return (v & 15) >= 13 ? -1 : v >> 4; }
-static bool fl_entry(int i) { return i == 0 || (i & 3); }   /* 4/8/12 are not drawn */
-
-static uint32_t mixc(uint32_t a, uint32_t b, double t)
-{
-    uint32_t out = 0xFF000000u;
-    for (int sh = 0; sh < 24; sh += 8) {
-        double ca = (a >> sh) & 255, cb = (b >> sh) & 255;
-        out |= (uint32_t)(ca + (cb - ca) * t + 0.5) << sh;
-    }
-    return out;
-}
-
-/* Once per frame (frame_end): follow the game's palette, decide whether a
- * flash is on, and build the colour swaps the picture uses. */
-static void flash_frame(bool cinema)
-{
-    uint8_t cur[16];
-    for (int i = 0; i < 16; ++i) cur[i] = cyc_render_palette(i) & 0x3F;
-    if (!s_fl_have_prev || cinema || s_flash == FLASH_OFF) {
-        s_fl_active = false;
-        s_fl_level = 0;
-    } else if (!s_fl_active) {
-        int changed = 0, jumped = 0, lit = 0;
-        for (int i = 0; i < 16; ++i) {
-            if (!fl_entry(i)) continue;
-            lit += nes_lum(s_fl_prev[i]) >= 0;
-            if (cur[i] == s_fl_prev[i]) continue;
-            ++changed;
-            jumped += nes_lum(cur[i]) - nes_lum(s_fl_prev[i]) >= 2;
-        }
-        if (jumped && changed <= FL_MAX_CHANGED && lit >= FL_MIN_LIT) {
-            s_fl_active = true;
-            s_fl_frames = 0;
-            memcpy(s_fl_base, s_fl_prev, sizeof(s_fl_base));
-            if (s_flash == FLASH_GLOW && s_fl_level <= 0) s_fl_level = 0;
-        }
-    }
-    if (s_fl_active) {
-        bool back = true;
-        for (int i = 0; i < 16; ++i) if (fl_entry(i) && cur[i] != s_fl_base[i] && nes_lum(cur[i]) > nes_lum(s_fl_base[i])) back = false;
-        if (back || ++s_fl_frames > FL_MAX_FRAMES) {
-            s_fl_active = false;
-            if (!back) s_fl_level = 0;            /* lasted too long: not a flash, show it */
-        } else {
-            for (int i = 0; i < 16; ++i)
-                if (fl_entry(i) && nes_lum(cur[i]) > nes_lum(s_fl_base[i])) { s_fl_hot[i] = cur[i]; s_fl_hotv[i] = true; }
-        }
-    }
-    if (s_flash == FLASH_GLOW) {
-        if (s_fl_active) { s_fl_level += FL_GLOW_RISE; if (s_fl_level > FL_GLOW_CAP) s_fl_level = FL_GLOW_CAP; }
-        else             { s_fl_level -= FL_GLOW_FALL; if (s_fl_level < 0) s_fl_level = 0; }
-    } else {
-        s_fl_level = !s_fl_active ? 0 : s_flash == FLASH_SOFT ? FL_SOFT : 0;
-    }
-
-    /* The swaps: while a flash is on, every flashing colour shows as a mix of
-     * its colour before the flash and the flash colour; while a glow fades
-     * after it, the game's colours (back to the base) show the glow. A
-     * colour two entries would swap differently is left alone. */
-    s_fl_map = 0;
-    bool fading = !s_fl_active && s_flash == FLASH_GLOW && s_fl_level > 0;
-    if (s_fl_active || fading) {
-        for (int i = 0; i < 16; ++i) {
-            if (!fl_entry(i)) continue;
-            /* only the colours the flash brightened; others (the sky's
-             * colour cycling, the colours it darkens) stay as the game's */
-            if (!s_fl_hotv[i]) continue;
-            uint8_t hot = s_fl_hot[i];
-            if (s_fl_active ? nes_lum(cur[i]) <= nes_lum(s_fl_base[i]) : cur[i] != s_fl_base[i]) continue;
-            uint32_t from = cyc_render_color(i);
-            uint32_t to = mixc(cyc_render_color_value(s_fl_base[i]), cyc_render_color_value(hot), s_fl_level);
-            int k;
-            for (k = 0; k < s_fl_map && s_fl_from[k] != from; ++k) {}
-            if (k < s_fl_map) { if (s_fl_to[k] != to) s_fl_to[k] = from; continue; }   /* conflict: keep */
-            s_fl_from[s_fl_map] = from;
-            s_fl_to[s_fl_map++] = to;
-        }
-    }
-    if (!s_fl_active && !fading) memset(s_fl_hotv, 0, sizeof(s_fl_hotv));
-    memcpy(s_fl_prev, cur, sizeof(s_fl_prev));
-    s_fl_have_prev = true;
-}
-
-static uint32_t fl_swap(uint32_t c)
-{
-    for (int k = 0; k < s_fl_map; ++k) if ((s_fl_from[k] & 0xFFFFFFu) == (c & 0xFFFFFFu)) return s_fl_to[k];
-    return c;
-}
 
 /* ---- the redrawn picture ----
  * The machine's own picture, the background alone (the engine's capture,
@@ -267,7 +148,7 @@ static uint16_t sprite_pattern(const uint8_t *o, bool tall, uint16_t table, int 
  * opaque sprite pixel's colour, s_at 1 (in front) or 2 (behind the
  * background). Like the NES, the first opaque sprite takes the pixel even
  * when it is behind the background. */
-static void sprite_layer(bool limit8)
+static void sprite_layer(void)
 {
     memset(s_at, 0, sizeof(s_at));
     const uint8_t *oam = cyc_render_oam();
@@ -281,12 +162,10 @@ static void sprite_layer(bool limit8)
         uint16_t table = cyc_render_line_sprite_table(py);
         uint8_t *at = s_at + py * NES_W;
         uint32_t *out = s_spr + py * NES_W;
-        int found = 0;
         for (int k = 0; k < s_nslots; ++k) {
             const uint8_t *o = oam + s_slots[k] * 4;
             int r = py - (o[0] + 1);
             if (r < 0 || r >= rows) continue;
-            if (limit8 && ++found > 8) break;
             unsigned attr = o[2];
             int row = (attr & 0x80) ? rows - 1 - r : r;
             uint16_t pattern = sprite_pattern(o, tall, table, row);
@@ -310,17 +189,14 @@ static void sprite_layer(bool limit8)
 /* Background + every sprite into s_comp, sprites in the given order
  * (0 the game's, 1 lower in front). False if the background capture is
  * not ready yet (the first frame, or right after loading a state). */
-static bool compose(int order, bool limit8, bool swap)
+static bool compose(int order)
 {
     if (!cyc_render_background(s_bg)) return false;
     memcpy(s_bgop, cyc_frame_bg_opaque(), sizeof(s_bgop));
     sprite_order(order);
-    sprite_layer(limit8);
-    swap = swap && s_fl_map > 0;
-    for (int i = 0; i < NES_W * NES_H; ++i) {
-        if (s_at[i] == 1 || (s_at[i] == 2 && !s_bgop[i])) s_comp[i] = s_spr[i];
-        else s_comp[i] = swap ? fl_swap(s_bg[i]) : s_bg[i];
-    }
+    sprite_layer();
+    for (int i = 0; i < NES_W * NES_H; ++i)
+        s_comp[i] = (s_at[i] == 1 || (s_at[i] == 2 && !s_bgop[i])) ? s_spr[i] : s_bg[i];
     return true;
 }
 
@@ -353,9 +229,7 @@ static void prepare(void)
     s_prepared = s_frame;
     s_have_comp = false;
     if (!grab_native()) return;
-    if (count_bands() >= CINEMA_BANDS) return;              /* cinema: as the NES drew it */
-    if (s_unlimit) s_have_comp = compose(s_order, false, true);
-    else if (s_fl_map) s_have_comp = compose(0, true, true);  /* the NES's own sprites, flash limited */
+    if (s_unlimit && count_bands() < CINEMA_BANDS) s_have_comp = compose(s_order);
 }
 
 static int s_plain;   /* --plain 1: the engine's own picture, as before step 1 */
@@ -387,7 +261,7 @@ static const uint32_t *present(void *ctx, int *width, int *height)
 static int sprite_check(int *lines)
 {
     *lines = 0;
-    if (!grab_native() || !compose(0, false, false)) return -1;
+    if (!grab_native() || !compose(0)) return -1;
     const uint8_t *oam = cyc_render_oam();
     int bad = 0;
     for (int py = 0; py < NES_H; ++py) {
@@ -429,8 +303,7 @@ static void write_scroll(long f)
     int n = 0;
     for (int i = 0; i < 64; ++i) n += oam[i * 4] < 0xEF;
     int lines, bad = sprite_check(&lines);
-    fprintf(s_scroll_log, "%6ld  %2d  %2d  %2d %s  check %d/%d  flash %d %d\n", f, n, busiest_line(), bands, buf, bad, lines,
-            s_fl_active, (int)(s_fl_level * 100 + 0.5));
+    fprintf(s_scroll_log, "%6ld  %2d  %2d  %2d %s  check %d/%d\n", f, n, busiest_line(), bands, buf, bad, lines);
 }
 
 static void write_ppu(long f)
@@ -478,7 +351,6 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "NoSpriteLimit"))  s_unlimit = s_unlimit_saved = v != 0;
     else if (!strcmp(key, "SpriteOrder"))    s_order = s_order_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "PresentScale"))   s_scale = s_scale_saved = clampi(v, 1, SCALE_MAX);
-    else if (!strcmp(key, "FlashLimit"))     s_flash = s_flash_saved = clampi(v, 0, FLASH_MODES - 1);
     s_crop = s_crop_saved;
 }
 
@@ -492,7 +364,6 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "NoSpriteLimit = %d\n", s_unlimit_saved);
     fprintf(f, "SpriteOrder = %d\n", s_order_saved);
     fprintf(f, "PresentScale = %d\n", s_scale_saved);
-    fprintf(f, "FlashLimit = %d\n", s_flash_saved);
 }
 
 static void power_on(void *ctx)
@@ -500,8 +371,6 @@ static void power_on(void *ctx)
     (void)ctx;
     s_frame = 0;
     s_prepared = -1;
-    s_fl_have_prev = s_fl_active = false;
-    s_fl_level = 0;
     if (s_scroll_log) { fprintf(s_scroll_log, "# power on\n"); fflush(s_scroll_log); }
 }
 
@@ -509,8 +378,6 @@ static void state_loaded(void *ctx)
 {
     (void)ctx;
     s_prepared = -1;
-    s_fl_have_prev = s_fl_active = false;
-    s_fl_level = 0;
     if (s_scroll_log) { fprintf(s_scroll_log, "# state loaded at frame %ld\n", s_frame); fflush(s_scroll_log); }
 }
 
@@ -523,7 +390,6 @@ static void frame_end(void *ctx)
         cyc_render_capture_background(true);   /* whole from the next frame */
         capture_on = true;
     }
-    flash_frame(count_bands() >= CINEMA_BANDS);
     if (s_scroll_log) { write_scroll(f); fflush(s_scroll_log); }
     if (s_ppu_log) write_ppu(f);
     if (s_oam_log) {
@@ -544,7 +410,6 @@ static const CycHostOption s_options[] = {
     { "--no-sprite-limit", true, "0|1: draw every sprite (no flicker) for this run" },
     { "--sprite-order",    true, "0|1: overlaps in the game's order / lower on screen in front" },
     { "--present-scale",   true, "K: picture scale 1-6 (default 4)" },
-    { "--flash-limit",     true, "0-3: lightning flashes as the game / gentle glow / soft / none" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
 
@@ -563,7 +428,6 @@ static bool option(void *ctx, const char *name, const char *value)
     if (!strcmp(name, "--overscan"))        return parse_crop(value, &s_crop);
     if (!strcmp(name, "--no-sprite-limit")) return parse_int(value, 0, 1, &s_unlimit);
     if (!strcmp(name, "--sprite-order"))    return parse_int(value, 0, 1, &s_order);
-    if (!strcmp(name, "--flash-limit"))     return parse_int(value, 0, FLASH_MODES - 1, &s_flash);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
     FILE **fp = !strcmp(name, "--scroll-log") ? &s_scroll_log
@@ -587,14 +451,9 @@ static bool option(void *ctx, const char *name, const char *value)
 
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
-static const char *const FLASH_CHOICES[] = { "Off (as the game)", "Gentle glow", "Soft", "None" };
 static const Crop CROP_PRESETS[] = { { 0, 0, 0, 0 }, { 8, 8, 8, 8 }, { 12, 12, 12, 12 } };
 
 static const RecompRuntimeUiItem s_menu[] = {
-    { "ng2.flash", "Picture", "Lightning flashes",
-      "Lightning makes the whole background flash white in fast bursts. Gentle glow: it brightens and "
-      "fades softly instead. Soft: a faint flash. None: no flash. Off: exactly as the game.",
-      RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, FLASH_CHOICES, 4, NULL },
     { "ng2.unlimit", "Picture", "No sprite flicker",
       "Draws every sprite every frame instead of the NES's 8 per line, so enemies, Ryu and his "
       "shadow clones stop flickering.",
@@ -625,7 +484,6 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     if (key_is(it, "ng2.unlimit")) *out = s_unlimit;
     else if (key_is(it, "ng2.order")) *out = s_order;
     else if (key_is(it, "ng2.crop")) *out = crop_preset();
-    else if (key_is(it, "ng2.flash")) *out = s_flash;
     else return 0;
     return 1;
 }
@@ -635,7 +493,6 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     (void)ctx;
     if (key_is(it, "ng2.unlimit")) { s_unlimit = s_unlimit_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng2.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
-    else if (key_is(it, "ng2.flash")) { s_flash = s_flash_saved = clampi(v, 0, FLASH_MODES - 1); s_prepared = -1; }
     else if (key_is(it, "ng2.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
         s_crop = s_crop_saved = CROP_PRESETS[v];
