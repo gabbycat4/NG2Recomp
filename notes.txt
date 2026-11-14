@@ -29,3 +29,40 @@ Measurements (fill in from scroll.log / oam.log / ppu.log / Mesen)
 - Camera rate (30/60 Hz), rhythm:     Ryu's movement rate:
 
 Bugs seen while playing (where / what):
+
+Route (2026-11-14, from the probe screenshots)
+- Boot: Tecmo screen ~100-300, then the "Ninja Gaiden II" text / title.
+  START on the Tecmo screen or text skips to the title (~50 frames later).
+- route_b.txt timing reaches Act 1-1 gameplay at ~frame 650 (START presses
+  at 300 / 480 / 560 / 640 also skip the "Act I" card). No story cinema
+  between title and Act 1 when skipped this way: cinema scenes must be
+  harvested from real play.
+- HUD at the TOP (score / timer / stage / ninja + enemy bars), about the top
+  30 lines; playfield below. Confirms the roadmap's guess.
+- route_play.txt v1 PAUSED the game: route_b's START at 640 lands in gameplay
+  and pauses (OAM only rotated from 700 to 1990, then each START pair
+  unpaused for 60 frames). Ryu barely moved; still 100% native over it.
+- route_play.txt v2 (seed 3): START at 300 / 480 / 560 only, then random
+  play from 900 with no START (no pause toggling; a game over will stall
+  the route, which is fine - real play covers the rest).
+
+First harvest (v1 route): 3618 seeds, then native 100.0% over that route.
+Findings so far
+- OAM: the game ROTATES its sprite list every frame (same sprites,
+  different slots), like Blades of Steel: overlap order must not use slots.
+- Title intro: the title screen scrolls in horizontally (X 503 -> 0 at
+  ~9 px/frame around frame 512).
+- Act 1-1 start: one scroll band (X 0, Y 192 at line 0): with the camera at
+  X 0 the HUD and playfield look continuous; the HUD split will only show
+  once the camera moves.
+
+Second harvest (route v2, 2026-11-14): +403 seeds, native 100.0% over it.
+Ryu ran Act 1-1 to ~frame 4400 and lost all lives (GAME OVER screen to
+the end; the route has no START, as planned).
+- HUD SPLIT AT LINE 48: lines 0-47 are the HUD (X 0), the playfield starts
+  at line 48 with its own scroll (Y 240 = lower nametable). Seen on 2869
+  frames. Rarely other splits (line 159 on 49 frames: to check).
+- Camera X spans 0-511 (two nametables), moves EVERY frame (60 Hz) at a
+  steady 1,2,1,2 px rhythm (1.5 px/frame) when running; same backwards.
+  A few 8-9 px jumps (to check). Good news for smoothing: 60 Hz like BOS.
+- Busiest sprite line: up to 12 (above 8 = NES flicker) in Act 1-1 alone.
