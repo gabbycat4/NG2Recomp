@@ -66,3 +66,41 @@ the end; the route has no START, as planned).
   steady 1,2,1,2 px rhythm (1.5 px/frame) when running; same backwards.
   A few 8-9 px jumps (to check). Good news for smoothing: 60 Hz like BOS.
 - Busiest sprite line: up to 12 (above 8 = NES flicker) in Act 1-1 alone.
+
+FULL PLAY (2026-11-14, ~45 min, Act 1 to the second-to-last boss)
+Harvest: replay_diagnostic.py over 268 segments, seeds 4193 -> 6506.
+Measured with tools/segment_logs.py (build-play/diagnostics/measure/,
+segment-N.scroll/.ppu/.oam + shots; overview sheets shots/overview_*.png).
+
+THE TRAIN (segments 15-19): 5 scroll bands, split lines rock steady:
+  lines   0-47  HUD (X 0)
+  lines  48-95  far sky/mountains   0.5 px/frame (1,0,1,0: 30 Hz steps)
+  lines  96-112 middle layer        2 px/frame, constant, wraps at 256
+  lines 113-198 the train = camera  follows Ryu (0 / 1,2,1,2 / backwards)
+  lines 199-239 ground/tracks       7 px/frame, constant, wraps at 256
+  Each band's Y is constant. Every band moves at its own steady speed, so
+  in-between pictures can move each band by its own fraction: very doable.
+OTHER MULTI-BAND SCREENS
+- Segments 60-61 (red sunset stage): bands at 48, 72, 128 (parallax sky).
+- Cinema / act-intro scenes: 50-74 bands (a line-by-line wave or
+  letterbox effect): segments 3, 12, 32, 34, 107, 128, 134, 183, 211, 261,
+  265. Smooth motion must switch off or pass these through untouched.
+- Some screens show no HUD split (boss rooms 184-186, 262-267: whole
+  screen one band).
+LIGHTNING (segments 40-46, the dark forest stage): the background colour
+  goes from black to WHITE ($20) in bursts: 3 short flashes of 6 frames,
+  12-24 frames apart, then one LONG 29-frame white, repeating every ~5.5 s.
+  The main target for the flash limiter. (Segments 61 and 93 have other
+  bright background colours, $27/$37: to check.)
+SPRITES: busiest line usually 9-16, up to 23-24 in Act 2-3 and 26 in the
+  boss rooms (184-186, 263-264). OAM rotates every frame (Act 1 finding).
+Fade-ins from black after deaths/screen changes: 1 per segment, normal.
+
+STEP 1 (no flicker + edge crop), 2026-11-14
+- Self-check over the whole play (138,737 frames): the redraw in the game's
+  order equals the NES picture on every line with <= 8 sprites in ALL
+  gameplay. Mismatches only in the cinema/act-intro segments (12, 32, 34,
+  107, 128, 134, 183, 211, 261, 265): those now keep the NES picture
+  (9+ scroll bands = cinema).
+- "Feels 2x fast": the recording says otherwise: new session 600 frames
+  every 10.0 s = exactly 60 fps, same as the first session.
