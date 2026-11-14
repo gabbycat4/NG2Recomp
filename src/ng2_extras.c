@@ -232,9 +232,12 @@ static void prepare(void)
     if (s_unlimit && count_bands() < CINEMA_BANDS) s_have_comp = compose(s_order);
 }
 
+static int s_plain;   /* --plain 1: the engine's own picture, as before step 1 */
+
 static const uint32_t *present(void *ctx, int *width, int *height)
 {
     (void)ctx;
+    if (s_plain) return NULL;
     if (s_prepared != s_frame) prepare();
     if (s_prepared != s_frame) return NULL;
     const uint32_t *src = s_have_comp ? s_comp : s_native;
@@ -407,6 +410,7 @@ static const CycHostOption s_options[] = {
     { "--no-sprite-limit", true, "0|1: draw every sprite (no flicker) for this run" },
     { "--sprite-order",    true, "0|1: overlaps in the game's order / lower on screen in front" },
     { "--present-scale",   true, "K: picture scale 1-6 (default 4)" },
+    { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
 
 static bool parse_int(const char *value, int lo, int hi, int *out)
@@ -424,6 +428,7 @@ static bool option(void *ctx, const char *name, const char *value)
     if (!strcmp(name, "--overscan"))        return parse_crop(value, &s_crop);
     if (!strcmp(name, "--no-sprite-limit")) return parse_int(value, 0, 1, &s_unlimit);
     if (!strcmp(name, "--sprite-order"))    return parse_int(value, 0, 1, &s_order);
+    if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
     FILE **fp = !strcmp(name, "--scroll-log") ? &s_scroll_log
               : !strcmp(name, "--oam-log")    ? &s_oam_log
