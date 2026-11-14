@@ -1,0 +1,31 @@
+NINJA GAIDEN II RECOMP - NOTES
+==============================
+ROM: ninjagaiden2.nes, SHA-1 b1796660e4a4cefc72181d4bf4f97999bc048a77
+     (128 KB PRG, 128 KB CHR ROM, mapper 4 = MMC3)
+     TODO: compare the SHA-1 with No-Intro "Ninja Gaiden II - The Dark
+     Sword of Chaos (USA)".
+Engine: submodule nesrecomp, branch dd2-240hz, pinned 1f57896
+        (has the pacing log; the emulation thread stays OFF:
+        present_from_snapshot is not set, i.e. the DD2 v1 way).
+Menu (recomp-ui): submodule, pinned 1fb529b (DD2 v1's).
+
+Status (2026-11-14)
+- Step 1: project files written. src/ng2_extras.c is measurement only
+  (--scroll-log, --oam-log, --ppu-log); the picture is the engine's own.
+- route.txt is a PROBE: START every 300 frames, then RIGHT. Run with
+  --shot-every 100 to see where the title / cinema / Act 1 start fall,
+  then write the real route.
+
+Measurements (fill in from scroll.log / oam.log / ppu.log / Mesen)
+- Emulation ms per frame (CYC_EMU_LOG / pacing log):
+- HUD split: line?  shakes?
+- Scroll bands in gameplay (scroll.log "bands" column):
+- TRAIN STAGE (Act 2-1): number of bands, their lines, speed of each:
+- CHR windows that change during play (ppu.log chr checksums):
+- Pattern-table / $2001 changes mid-frame (ppu.log lines):
+- Busiest sprite line (clones):    OAM rotates?
+- Ryu invincibility blink:
+- Flashes (lightning, boss hits) - frame numbers:
+- Camera rate (30/60 Hz), rhythm:     Ryu's movement rate:
+
+Bugs seen while playing (where / what):

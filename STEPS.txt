@@ -1,0 +1,21 @@
+NINJA GAIDEN II - NEXT STEPS (run in fish, one block at a time)
+================================================================
+
+1) Git and the pinned engine + menu (only once)
+    cd ~/Projects/NinjaGaiden2Recomp
+    git init; git branch -m main
+    git submodule add -b dd2-240hz https://github.com/gabbycat4/nesrecomp.git nesrecomp
+    git submodule add https://github.com/mstan/recomp-ui.git recomp-ui
+    cd nesrecomp; git checkout 1f57896; cd ../recomp-ui; git checkout 1fb529b; cd ..
+    git submodule update --init --recursive
+    git add -A; git commit -m "NG2: project, pinned engine and menu, measurement logs"
+
+2) Headless build (the first build takes a while: it recompiles the game)
+    cmake -S . -B build-headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DNESRECOMP_HEADLESS=ON
+    cmake --build build-headless --parallel
+
+3) First boot + probe: screenshots every 100 frames, so Claude can see
+   where the title, the opening cinema and Act 1 start
+    ./build-headless/ng2recomp ninjagaiden2.nes --frames 600 --screenshot boot.png
+    ./build-headless/ng2recomp ninjagaiden2.nes --frames 3000 --input route.txt --shot-every 100 --screenshot shots/probe.png
+   Then tell Claude it's done (Claude reads the shots from the folder).

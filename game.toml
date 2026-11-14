@@ -1,0 +1,4 @@
+[game]
+output_prefix = "ng2"
+name = "Ninja Gaiden II"
+cycle_accurate = true
