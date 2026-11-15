@@ -252,6 +252,56 @@ typedef struct { int start, x; bool on; } Band;
 static Band   s_band[MAX_PF_BANDS], s_band_prev[MAX_PF_BANDS];
 static int    s_nband, s_nband_prev;           /* 0: nothing to glide (cinema, or the first frame) */
 static int    s_band_dx[MAX_PF_BANDS];
+/* Each band's eased motion. The game's camera steps 1,2,1,2 px (1.5 px a
+ * frame), the train's sky 1,0,1,0: drawn as is, the speed changes 30 times
+ * a second, which fine patterns (the fences) show as shimmer. The picture
+ * instead moves at the band's average speed over the last 4 frames, pulled
+ * gently (15% a frame) toward one step behind the game, never past the
+ * game's own position, and at most 8 px behind (the edge crop). Measured on
+ * the recorded play: the speed's frame-to-frame change drops from ~0.75 to
+ * ~0.13 px, at most ~3 px behind. */
+enum { EASE_N = 4 };
+typedef struct { double x, d0, v; int hist[EASE_N]; bool valid; } BandMotion;
+static BandMotion s_bm[MAX_PF_BANDS], s_bm_prev[MAX_PF_BANDS];
+static const double EASE_GAIN = 0.15;
+
+static void ease_band(BandMotion *m, int d, bool jump)
+{
+    if (jump || !m->valid) {
+        m->x = 0;
+        m->d0 = jump ? 0 : -d;                     /* new: one step behind, at speed */
+        for (int i = 0; i < EASE_N; ++i) m->hist[i] = jump ? 0 : d;
+        m->valid = true;
+        if (jump) { m->v = 0; return; }
+    } else {
+        m->d0 += m->v;                             /* where last frame's pictures ended */
+    }
+    m->x += d;
+    for (int i = 0; i < EASE_N - 1; ++i) m->hist[i] = m->hist[i + 1];
+    m->hist[EASE_N - 1] = d;
+    double avg = 0;
+    for (int i = 0; i < EASE_N; ++i) avg += m->hist[i];
+    avg /= EASE_N;
+    double e = m->x - m->d0;                       /* how far the picture is behind the game */
+    double v = avg + EASE_GAIN * (e - avg);
+    if (e >= 0) v = v < 0 ? 0 : v > e ? e : v;    /* never past the game's position */
+    else        v = v > 0 ? 0 : v < e ? e : v;
+    if (e - v > SMOOTH_MAX_STEP) v = e - SMOOTH_MAX_STEP;   /* never more than 8 px behind */
+    if (e - v < -SMOOTH_MAX_STEP) v = e + SMOOTH_MAX_STEP;
+    m->v = v;
+}
+
+/* How far band b's picture is shifted (native px, + = drawn further right)
+ * at this picture's phase. */
+static double band_offset(int b, double phase)
+{
+    if (b < 0) return 0;
+    const BandMotion *m = &s_bm[b];
+    if (!m->valid) return 0;
+    double off = m->x - (m->d0 + m->v * phase);
+    return off > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : off < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : off;
+}
+static int s_cam_band = -1;
 static int8_t s_line_band[NES_H];               /* band of each line, -1 none */
 static int    s_cam_dx;                         /* the playfield's (largest band's) step */
 static double s_phase;                          /* how far into the frame this picture is, 0-1 */
@@ -266,6 +316,9 @@ static int step_x(int d)   /* across 512, or 256 for a band that wraps there: th
 static void bands_frame(void)
 {
     memcpy(s_band_prev, s_band, sizeof(s_band));
+    memcpy(s_bm_prev, s_bm, sizeof(s_bm));
+    memset(s_bm, 0, sizeof(s_bm));
+    s_cam_band = -1;
     s_nband_prev = s_nband;
     s_nband = 0;
     s_cam_dx = 0;
@@ -285,13 +338,17 @@ static void bands_frame(void)
         for (int j = 0; j < s_nband_prev && on; ++j)
             if (s_band_prev[j].on && s_band_prev[j].start == y0) {
                 int d = step_x(s_band[b].x - s_band_prev[j].x);
-                s_band_dx[b] = abs(d) <= SMOOTH_MAX_STEP ? d : 0;
+                bool jump = abs(d) > SMOOTH_MAX_STEP;
+                s_band_dx[b] = jump ? 0 : d;
+                s_bm[b] = s_bm_prev[j];
+                ease_band(&s_bm[b], s_band_dx[b], jump);
             }
         for (int y = y0; y < y1; ++y) s_line_band[y] = (int8_t)b;
         if (on && y1 - y0 > most) { most = y1 - y0; biggest = b; }
     }
     s_nband = n;
     if (biggest >= 0) s_cam_dx = s_band_dx[biggest];
+    s_cam_band = biggest;
 }
 
 typedef struct { uint8_t y, tile, attr, x; } GlSprite;
@@ -370,6 +427,8 @@ static void glide_frame(bool on, int dx)
 static void smooth_reset(void)
 {
     s_nband = s_nband_prev = 0;
+    memset(s_bm, 0, sizeof(s_bm));
+    s_cam_band = -1;
     s_gl_prev_n = 0;
     s_cam_dx = 0;
     s_phase = 0;
@@ -413,7 +472,7 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         }
         int yn = c.top + y / k;
         int b = s_line_band[yn];
-        int ko = b >= 0 ? (int)lround(s_band_dx[b] * q * k) : 0;
+        int ko = (int)lround(band_offset(b, s_phase) * k);
         const uint32_t *bg = s_bg + yn * NES_W;
         const uint8_t *op = s_bgop + yn * NES_W;
         int g = c.left * k - ko;
@@ -436,8 +495,15 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         uint16_t table = s_snap_table[ln];
         int rows = tall ? 16 : 8;
         double gx = 0, gy = 0;
-        if (s_glide && s_gl_ok[slot]) {           /* its world movement, behind; the camera's, ahead */
-            gx = (s_cam_dx - s_gdx[slot]) * q;
+        if (s_glide && s_gl_ok[slot]) {
+            /* Its world movement, shown behind at the same eased pace as the
+             * camera: Ryu running with the camera (same step) stays exactly
+             * where the game puts him on screen, a still enemy moves with
+             * the scenery, others in between. */
+            double lag = band_offset(s_cam_band, s_phase);
+            double rate = s_cam_dx ? lag / s_cam_dx : q;
+            rate = rate < 0 ? 0 : rate > 2 ? 2 : rate;
+            gx = lag - s_gdx[slot] * rate;
             gy = -s_gdy[slot] * q;
         }
         int x0 = o[3] * k + (int)lround(gx * k) - c.left * k;
