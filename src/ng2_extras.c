@@ -379,9 +379,14 @@ static int8_t   s_gdx[64], s_gdy[64];    /* per slot: its character's movement i
 static bool     s_gl_ok[64];
 
 static int gl_find(int *parent, int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+/* Two pieces of one character: touching, in the same palette. Ryu
+ * (purple), his shadow clones (orange) and a lantern (red) can overlap but
+ * are never one character. Measured: a sprite keeps its palette from frame
+ * to frame (all tile matches in 6 stages, but 76 of 12,000 in the red
+ * sunset stage). */
 static bool touching(const uint8_t *a, const uint8_t *b, int h)
 {
-    return abs((int)a[3] - (int)b[3]) <= 8 && abs((int)a[0] - (int)b[0]) <= h;
+    return ((a[2] ^ b[2]) & 3) == 0 && abs((int)a[3] - (int)b[3]) <= 8 && abs((int)a[0] - (int)b[0]) <= h;
 }
 
 static double motion_speed(const BandMotion *m)
@@ -415,7 +420,7 @@ static void glide_frame(bool on, int dx)
             from[i] = -1;
             for (int j = 0; j < s_gl_prev_n; ++j) {
                 const GlSprite *p = &s_gl_prev[j];
-                if (p->tile != o[1] || ((p->attr ^ o[2]) & 0xC0)) continue;
+                if (p->tile != o[1] || ((p->attr ^ o[2]) & 0xC3)) continue;   /* same tile, flips, palette */
                 int ex = o[3] - p->x + dx, ey = o[0] - p->y;
                 if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
                 int d = abs(ex) + abs(ey) + p->age * 4;      /* prefer last frame's over a ghost */
@@ -465,6 +470,7 @@ static void glide_frame(bool on, int dx)
                     int bd = 1 << 30, bj = -1;
                     for (int j = 0; j < s_gl_prev_n; ++j) {
                         const GlSprite *pv = &s_gl_prev[j];
+                        if ((pv->attr ^ o[2]) & 3) continue;          /* same palette: not a neighbour's piece */
                         int ex = o[3] - pv->x + dx, ey = o[0] - pv->y;
                         if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
                         int d = abs(ex) + abs(ey) + pv->age * 4;

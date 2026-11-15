@@ -172,3 +172,9 @@ STEP 3e, 2026-11-14
   sprites missing for 1-2 frames (Ryu blinking while invincible,
   flickering/spinning stars) are kept as ghosts at their predicted
   position, so they are found again with their motion.
+- Lanterns jumping as Ryu passes, shadow clones stuttering: grouping by
+  "touching" merged different characters (Ryu + lantern, Ryu + clones built
+  from Ryu's tiles), and matches could take another palette's piece. Now
+  matching and grouping require the same palette (measured stable: every
+  tile match in 6 stages kept its palette, except 76/12,000 in the sunset
+  stage). User: controls feel fine with the second core. Keep NoSpriteLimit on.
