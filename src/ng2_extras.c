@@ -43,6 +43,13 @@
  *                 180 gave ~110 pictures a second, unevenly spaced. With it,
  *                 in-between pictures read only what prepare() copied.
  *
+ *   Screen shake  [Game] ScreenShake: 0 (default) holds the scenery still
+ *                 when the game shakes it (the Act 1 boss: the playfield
+ *                 jumps 4 px every other frame for ~1 s; sprites are not
+ *                 shaken), 1 as the game. Sideways shakes only. The first
+ *                 shaken frame shows (it is only known as a shake when the
+ *                 next frame undoes it).
+ *
  *   Picture size  [Game] PresentScale (default 4): the picture is always
  *                 drawn at this many times the NES size (constant, so the
  *                 window never changes size when features change).
@@ -96,7 +103,8 @@ static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
 static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
 static int  s_glide_saved = 1, s_glide = 1;
-static int  s_thread_saved = 1, s_thread = 1;     /* EmuThread: next frame on a 2nd core during in-between pictures */
+static int  s_thread_saved = 1, s_thread = 1;
+static int  s_shake_saved = 0, s_shake = 0;       /* ScreenShake: 1 as the game, 0 (default) steady */     /* EmuThread: next frame on a 2nd core during in-between pictures */
 static CycHostExtras s_extras;                     /* defined at the end */
 
 static FILE *s_scroll_log, *s_oam_log, *s_ppu_log;
@@ -257,8 +265,13 @@ static int count_bands(void)
 
 
 /* ---- smooth motion: scroll bands and character glide ---- */
-enum { MAX_PF_BANDS = 8, SMOOTH_MAX_STEP = 8, GL_REACH = 10, GL_AGREE = 70, SPLIT_HOLD = 30, GL_MIN_PIXELS = 12 };
-typedef struct { int start, x; bool on; } Band;
+enum { MAX_PF_BANDS = 8, SMOOTH_MAX_STEP = 8, GL_REACH = 10, GL_AGREE = 70, SPLIT_HOLD = 30, GL_MIN_PIXELS = 20 };
+/* A band, and its screen-shake state: the Act 1 boss shakes the playfield
+ * (not the sprites) 4 px sideways every other frame for about a second
+ * (0,4,0,4... below the HUD). A step that undoes the previous one (2-8 px)
+ * starts a shake; while the band only flips between its steady X (sx) and
+ * the shaken one, sx stays. ScreenShake 0 draws the band at sx. */
+typedef struct { int start, x; bool on; int sx, other, lastd, quiet; bool shaking; } Band;
 static Band   s_band[MAX_PF_BANDS], s_band_prev[MAX_PF_BANDS];
 static int    s_nband, s_nband_prev;           /* 0: nothing to glide (cinema, or the first frame) */
 static int    s_band_dx[MAX_PF_BANDS];
@@ -312,6 +325,18 @@ static double band_offset(int b, double phase)
     return off > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : off < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : off;
 }
 static int s_cam_band = -1;
+static int step_x(int d);
+/* ScreenShake 0: how far band b is shaken off its steady position. */
+static int shake_off(int b)
+{
+    if (s_shake || b < 0 || !s_band[b].on) return 0;
+    return step_x(s_band[b].x - s_band[b].sx);
+}
+static bool shake_active(void)
+{
+    for (int b = 0; b < s_nband; ++b) if (shake_off(b)) return true;
+    return false;
+}
 static int8_t s_line_band[NES_H];               /* band of each line, -1 none */
 static int    s_cam_dx;                         /* the playfield's (largest band's) step */
 static double s_phase;                          /* how far into the frame this picture is, 0-1 */
@@ -323,8 +348,44 @@ static int step_x(int d)   /* across 512, or 256 for a band that wraps there: th
     return abs(b) < abs(a) ? b : a;
 }
 
+/* Screen shake, per screen line (a band can exist only while shaken: the
+ * boss's playfield lines up with the HUD at rest, so its split appears only
+ * on the shaken frames). Each line's X is followed every frame; a step that
+ * undoes the previous one (2-8 px) starts a shake, and the line's steady X
+ * stays where the line returned to while it only flips between the two. */
+static int     s_line_px[NES_H], s_line_d[NES_H], s_line_sx[NES_H], s_line_sx_prev[NES_H];
+static int     s_line_other[NES_H], s_line_quiet[NES_H];
+static bool    s_line_shaking[NES_H], s_line_entering[NES_H], s_line_have;
+
+static void shake_lines(void)
+{
+    for (int y = 0; y < NES_H; ++y) {
+        int x = cyc_render_line_scroll_x(y);
+        s_line_sx_prev[y] = s_line_sx[y];
+        s_line_entering[y] = false;
+        if (!s_line_have) { s_line_px[y] = s_line_sx[y] = s_line_sx_prev[y] = x; s_line_d[y] = 0; s_line_shaking[y] = false; continue; }
+        int rd = step_x(x - s_line_px[y]);
+        if (s_line_shaking[y]) {
+            if (x == s_line_other[y]) s_line_quiet[y] = 0;
+            else if (x == s_line_sx[y]) { if (++s_line_quiet[y] > 60) s_line_shaking[y] = false; }
+            else { s_line_shaking[y] = false; s_line_sx[y] = x; }
+        } else if (s_line_d[y] && rd == -s_line_d[y] && abs(rd) >= 2 && abs(rd) <= SMOOTH_MAX_STEP) {
+            s_line_shaking[y] = s_line_entering[y] = true;
+            s_line_other[y] = s_line_px[y];
+            s_line_sx[y] = x;                      /* where it came back to */
+            s_line_quiet[y] = 0;
+        } else {
+            s_line_sx[y] = x;
+        }
+        s_line_d[y] = rd;
+        s_line_px[y] = x;
+    }
+    s_line_have = true;
+}
+
 static void bands_frame(void)
 {
+    shake_lines();
     memcpy(s_band_prev, s_band, sizeof(s_band));
     memcpy(s_bm_prev, s_bm, sizeof(s_bm));
     memset(s_bm, 0, sizeof(s_bm));
@@ -355,12 +416,14 @@ static void bands_frame(void)
     for (int b = 0; b < n; ++b) {
         int y0 = starts[b], y1 = b + 1 < n ? starts[b + 1] : NES_H;
         bool on = cyc_render_line_mask(y0) & 0x08;
-        s_band[b] = (Band){ y0, on ? cyc_render_line_scroll_x(y0) : 0, on };
+        int x = on ? cyc_render_line_scroll_x(y0) : 0;
+        s_band[b] = (Band){ y0, x, on, s_line_sx[y0], 0, 0, 0, s_line_entering[y0] };
         s_band_dx[b] = 0;
         for (int j = 0; j < s_nband_prev && on; ++j)
             if (s_band_prev[j].on && s_band_prev[j].start == y0) {
-                int d = step_x(s_band[b].x - s_band_prev[j].x);
-                bool jump = abs(d) > SMOOTH_MAX_STEP;
+                /* the smoothing follows the steady position; sprites do not shake */
+                int d = step_x(s_line_sx[y0] - s_line_sx_prev[y0]);
+                bool jump = s_line_entering[y0] || abs(d) > SMOOTH_MAX_STEP;
                 s_band_dx[b] = jump ? 0 : d;
                 s_bm[b] = s_bm_prev[j];
                 ease_band(&s_bm[b], s_band_dx[b], jump);
@@ -560,6 +623,7 @@ static void glide_frame(bool on, int dx)
 static void smooth_reset(void)
 {
     s_nband = s_nband_prev = 0;
+    s_line_have = false;
     memset(s_bm, 0, sizeof(s_bm));
     s_cam_band = -1;
     s_gl_prev_n = 0;
@@ -607,7 +671,8 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         }
         int yn = c.top + y / k;
         int b = s_line_band[yn];
-        int ko = (int)lround(band_offset(b, s_phase) * k);
+        double off = (s_present_rate > 60 ? band_offset(b, s_phase) : 0) + shake_off(b);
+        int ko = (int)lround(off * k);
         const uint32_t *bg = s_bg + yn * NES_W;
         const uint8_t *op = s_bgop + yn * NES_W;
         int g = c.left * k - ko;
@@ -630,7 +695,7 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         uint16_t table = s_snap_table[ln];
         int rows = tall ? 16 : 8;
         double gx = 0, gy = 0;
-        if (s_glide && s_gl_ok[slot]) {
+        if (s_glide && s_gl_ok[slot] && s_present_rate > 60) {
             /* Its world movement, shown behind at the same eased pace as the
              * camera: Ryu running with the camera (same step) stays exactly
              * where the game puts him on screen, a still enemy moves with
@@ -686,7 +751,7 @@ static void prepare(void)
     s_have_comp = false;
     if (!grab_native()) return;
     if (count_bands() >= CINEMA_BANDS) return;           /* cinema: as the NES drew it */
-    bool smooth = s_present_rate > 60 && s_nband > 0;
+    bool smooth = (s_present_rate > 60 && s_nband > 0) || shake_active();
     if (s_unlimit || smooth) s_have_comp = compose(s_unlimit ? s_order : 0);
     if (s_have_comp && smooth) snapshot_sprites();
 }
@@ -704,7 +769,7 @@ static const uint32_t *present(void *ctx, int *width, int *height)
     Crop c = s_crop;
     int ow = (NES_W - c.left - c.right) * k, oh = (NES_H - c.top - c.bottom) * k;
     if (ow <= 0 || oh <= 0) return NULL;
-    if (s_have_comp && s_present_rate > 60 && s_nband > 0) {
+    if (s_have_comp && ((s_present_rate > 60 && s_nband > 0) || shake_active())) {
         draw_smooth(s_big, ow, oh, k, c);
         *width = ow;
         *height = oh;
@@ -823,6 +888,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
+    else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
     s_crop = s_crop_saved;
 }
 
@@ -839,6 +905,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "PresentRate = %d\n", s_rate_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
+    fprintf(f, "ScreenShake = %d\n", s_shake_saved);
 }
 
 static void power_on(void *ctx)
@@ -895,6 +962,7 @@ static const CycHostOption s_options[] = {
     { "--sprite-order",    true, "0|1: overlaps in the game's order / lower on screen in front" },
     { "--present-scale",   true, "K: picture scale 1-6 (default 4)" },
     { "--present-rate",    true, "N: pictures per second, e.g. 120 or 180 (0: one per frame)" },
+    { "--screen-shake",    true, "0|1: hold the screen steady when the game shakes it / shake as the game" },
     { "--emu-thread",      true, "0|1: next frame on a second core during in-between pictures" },
     { "--char-glide",      true, "0|1: characters glide between frames (with --present-rate)" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
@@ -920,6 +988,7 @@ static bool option(void *ctx, const char *name, const char *value)
         s_extras.present_rate = (unsigned)s_present_rate;
         return true;
     }
+    if (!strcmp(name, "--screen-shake"))    return parse_int(value, 0, 1, &s_shake);
     if (!strcmp(name, "--emu-thread"))      return parse_int(value, 0, 1, &s_thread);
     if (!strcmp(name, "--char-glide"))      return parse_int(value, 0, 1, &s_glide);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
@@ -962,6 +1031,10 @@ static const RecompRuntimeUiItem s_menu[] = {
       "Runs the next NES frame on a second CPU core while the in-between pictures are shown, so they "
       "are evenly spaced and none are skipped. Off: one core (pictures can only come after each frame).",
       RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
+    { "ng2.shake", "Picture", "Screen shake",
+      "Some bosses shake the whole screen when they land or are hit. Off: the scenery holds still "
+      "(Ryu and the enemies are never shaken by the game). On: as the game.",
+      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng2.unlimit", "Picture", "No sprite flicker",
       "Draws every sprite every frame instead of the NES's 8 per line, so enemies, Ryu and his "
       "shadow clones stop flickering.",
@@ -996,6 +1069,7 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     }
     else if (key_is(it, "ng2.glide")) *out = s_glide;
     else if (key_is(it, "ng2.thread")) *out = s_thread;
+    else if (key_is(it, "ng2.shake")) *out = s_shake;
     else if (key_is(it, "ng2.order")) *out = s_order;
     else if (key_is(it, "ng2.crop")) *out = crop_preset();
     else return 0;
@@ -1013,6 +1087,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     }
     else if (key_is(it, "ng2.glide")) s_glide = s_glide_saved = v != 0;
     else if (key_is(it, "ng2.thread")) s_thread = s_thread_saved = v != 0;
+    else if (key_is(it, "ng2.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng2.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng2.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */

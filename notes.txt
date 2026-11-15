@@ -190,3 +190,18 @@ STEP 3e, 2026-11-14
   not usable: 1/3 of touching same-palette pieces are off the 8 px grid.
 - Castle/sunset stage parallax (segments 60-61): line 48 band moves 1 px
   every 4 frames, line 72 band 1 px every 8 frames. Very slow layers.
+
+STEP 4, 2026-11-14 (user: stutter gone, played to 3-2, "best of the 3 ports")
+- Snow still moved lanterns: a snowflake sprite (tile 113) has 13 pixels,
+  just over GL_MIN_PIXELS 12 (counted from the ROM's CHR banks, matched to
+  ppu.log checksums). Lantern/character pieces have 48-87. Now 20.
+- SCREEN SHAKE: Act 1 boss (segment 13): the playfield below the HUD is
+  drawn 4 px to the side every other frame for ~1 s (twice in the fight);
+  sprites are NOT shaken. Option Picture > Screen shake (ScreenShake,
+  default 0 = steady). Per screen line: a step undoing the previous one
+  (2-8 px) starts a shake, the steady X is where the line returned to.
+  Simulated on the recorded fight: 60 shaken frames -> 2 (the first frame
+  of each burst, before it is known to be a shake). Sideways only.
+- Save-state pictures work (the engine saves a .thumb with every save from
+  the F7 menu); slots 01/02 were copied in by hand without one. Added
+  .thumb files for them from the recorded play's screenshots.
