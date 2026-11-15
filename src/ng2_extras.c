@@ -271,11 +271,11 @@ static int    s_band_dx[MAX_PF_BANDS];
  * the recorded play: the speed's frame-to-frame change drops from ~0.75 to
  * ~0.13 px, at most ~3 px behind. */
 enum { EASE_N = 4 };
-typedef struct { double x, d0, v; int hist[EASE_N]; bool valid; } BandMotion;
+typedef struct { double x, d0, v; double hist[EASE_N]; bool valid; } BandMotion;
 static BandMotion s_bm[MAX_PF_BANDS], s_bm_prev[MAX_PF_BANDS];
 static const double EASE_GAIN = 0.15;
 
-static void ease_band(BandMotion *m, int d, bool jump)
+static void ease_band(BandMotion *m, double d, bool jump)
 {
     if (jump || !m->valid) {
         m->x = 0;
@@ -381,6 +381,13 @@ static bool touching(const uint8_t *a, const uint8_t *b, int h)
 
 /* Blades of Steel's player glide, matched in world coordinates (screen
  * position plus the playfield's step). */
+static double motion_speed(const BandMotion *m)
+{
+    double a = 0;
+    for (int i = 0; i < EASE_N; ++i) a += m->hist[i];
+    return a / EASE_N;
+}
+
 static void glide_frame(bool on, int dx)
 {
     const uint8_t *oam = cyc_render_oam();
@@ -425,7 +432,38 @@ static void glide_frame(bool on, int dx)
                     if (gl_find(parent, j) == r && has[j] && mx[j] == mx[i] && my[j] == my[i]) ++k;
                 if (k > topn) { topn = k; top = i; }
             }
-            if (!m || topn * 100 < m * GL_AGREE) continue;
+            if (!m || topn * 100 < m * GL_AGREE) {
+                /* No agreement: the character changed its picture (a pose,
+                 * the lanterns' flickering flame). Follow it by position:
+                 * the nearest sprite of last frame, any tile, near each
+                 * piece; if they carry a motion state, it keeps gliding at
+                 * that speed through the change. */
+                BandMotion bm = { 0 };
+                int pieces = 0, found = 0;
+                for (int i = 0; i < nv; ++i) {
+                    if (gl_find(parent, i) != r) continue;
+                    ++pieces;
+                    const uint8_t *o = oam + vis[i] * 4;
+                    int bd = 1 << 30, bj = -1;
+                    for (int j = 0; j < s_gl_prev_n; ++j) {
+                        const GlSprite *pv = &s_gl_prev[j];
+                        int ex = o[3] - pv->x + dx, ey = o[0] - pv->y;
+                        if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
+                        if (abs(ex) + abs(ey) < bd) { bd = abs(ex) + abs(ey); bj = j; }
+                    }
+                    if (bj >= 0 && s_gl_prev_m[bj].valid) { ++found; if (!bm.valid) bm = s_gl_prev_m[bj]; }
+                }
+                if (!bm.valid || found * 2 < pieces) continue;
+                ease_band(&bm, motion_speed(&bm), false);
+                for (int i = 0; i < nv; ++i) {
+                    if (gl_find(parent, i) != r) continue;
+                    s_gdx[vis[i]] = (int8_t)lround(motion_speed(&bm));
+                    s_gdy[vis[i]] = 0;
+                    s_gl_ok[vis[i]] = true;
+                    s_gm[vis[i]] = bm;
+                }
+                continue;
+            }
             /* the character's motion state: from the agreeing pieces' last frame */
             BandMotion bm = { 0 };
             for (int i = 0; i < nv && !bm.valid; ++i)
