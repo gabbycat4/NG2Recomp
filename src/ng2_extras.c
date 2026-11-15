@@ -361,14 +361,19 @@ static void bands_frame(void)
     s_cam_band = biggest;
 }
 
-typedef struct { uint8_t y, tile, attr, x; } GlSprite;
-static GlSprite s_gl_prev[64];
-/* Each character's eased world motion (like the bands): the soldiers walk
- * in uneven 1,0,1,1,0 px steps and Ryu runs 1,2,1,2; drawn as is they hop
- * and pause. The state follows the character from frame to frame through
- * the sprite matches; every piece of a character shares it. */
-static BandMotion s_gl_prev_m[64];   /* parallel to s_gl_prev */
-static BandMotion s_gm[64];          /* per slot, this frame */
+/* Last frame's sprites (and ghosts: sprites missing for 1-2 frames, kept at
+ * their predicted position, so a blinking Ryu or a flickering star is found
+ * again with its motion). */
+enum { GL_MAX = 128, GL_GHOST_FRAMES = 2 };
+typedef struct { int y, x; uint8_t tile, attr, age; } GlSprite;
+static GlSprite s_gl_prev[GL_MAX];
+/* Each character's eased world motion (like the bands), across and up/down:
+ * the soldiers walk in uneven 1,0,1,1,0 px steps, Ryu runs 1,2,1,2, falling
+ * items and jumps step unevenly too; drawn as is they hop. The state
+ * follows the character from frame to frame through the sprite matches;
+ * every piece of a character shares it. */
+static BandMotion s_gl_prev_m[GL_MAX], s_gl_prev_my[GL_MAX];   /* parallel to s_gl_prev */
+static BandMotion s_gm[64], s_gmy[64];                           /* per slot, this frame */
 static int      s_gl_prev_n, s_gliding;
 static int8_t   s_gdx[64], s_gdy[64];    /* per slot: its character's movement in the world this frame */
 static bool     s_gl_ok[64];
@@ -379,8 +384,6 @@ static bool touching(const uint8_t *a, const uint8_t *b, int h)
     return abs((int)a[3] - (int)b[3]) <= 8 && abs((int)a[0] - (int)b[0]) <= h;
 }
 
-/* Blades of Steel's player glide, matched in world coordinates (screen
- * position plus the playfield's step). */
 static double motion_speed(const BandMotion *m)
 {
     double a = 0;
@@ -388,6 +391,8 @@ static double motion_speed(const BandMotion *m)
     return a / EASE_N;
 }
 
+/* Blades of Steel's player glide, matched in world coordinates (screen
+ * position plus the playfield's step). */
 static void glide_frame(bool on, int dx)
 {
     const uint8_t *oam = cyc_render_oam();
@@ -395,7 +400,9 @@ static void glide_frame(bool on, int dx)
     memset(s_gdy, 0, sizeof(s_gdy));
     memset(s_gl_ok, 0, sizeof(s_gl_ok));
     memset(s_gm, 0, sizeof(s_gm));
+    memset(s_gmy, 0, sizeof(s_gmy));
     s_gliding = 0;
+    bool used[GL_MAX] = { false };
     int vis[64], nv = 0;
     for (int slot = 0; slot < 64; ++slot) if (oam[slot * 4] < 0xEF) vis[nv++] = slot;
     if (on) {
@@ -411,7 +418,7 @@ static void glide_frame(bool on, int dx)
                 if (p->tile != o[1] || ((p->attr ^ o[2]) & 0xC0)) continue;
                 int ex = o[3] - p->x + dx, ey = o[0] - p->y;
                 if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
-                int d = abs(ex) + abs(ey);
+                int d = abs(ex) + abs(ey) + p->age * 4;      /* prefer last frame's over a ghost */
                 if (d < bd) { bd = d; mx[i] = ex; my[i] = ey; has[i] = true; from[i] = j; }
             }
         }
@@ -432,13 +439,24 @@ static void glide_frame(bool on, int dx)
                     if (gl_find(parent, j) == r && has[j] && mx[j] == mx[i] && my[j] == my[i]) ++k;
                 if (k > topn) { topn = k; top = i; }
             }
-            if (!m || topn * 100 < m * GL_AGREE) {
+            BandMotion bm = { 0 }, bmy = { 0 };
+            double sx, sy;
+            if (m && topn * 100 >= m * GL_AGREE) {
+                /* the character's motion state: from the agreeing pieces' last frame */
+                for (int i = 0; i < nv && !bm.valid; ++i)
+                    if (gl_find(parent, i) == r && has[i] && mx[i] == mx[top] && my[i] == my[top] && s_gl_prev_m[from[i]].valid) {
+                        bm = s_gl_prev_m[from[i]];
+                        bmy = s_gl_prev_my[from[i]];
+                    }
+                for (int i = 0; i < nv; ++i) if (gl_find(parent, i) == r && has[i]) used[from[i]] = true;
+                sx = mx[top];
+                sy = my[top];
+            } else {
                 /* No agreement: the character changed its picture (a pose,
-                 * the lanterns' flickering flame). Follow it by position:
-                 * the nearest sprite of last frame, any tile, near each
-                 * piece; if they carry a motion state, it keeps gliding at
-                 * that speed through the change. */
-                BandMotion bm = { 0 };
+                 * the lanterns' flame, a spinning star). Follow it by
+                 * position: the nearest sprite of last frame, any tile, near
+                 * each piece; if they carry a motion state, it keeps gliding
+                 * at that speed through the change. */
                 int pieces = 0, found = 0;
                 for (int i = 0; i < nv; ++i) {
                     if (gl_find(parent, i) != r) continue;
@@ -449,43 +467,60 @@ static void glide_frame(bool on, int dx)
                         const GlSprite *pv = &s_gl_prev[j];
                         int ex = o[3] - pv->x + dx, ey = o[0] - pv->y;
                         if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
-                        if (abs(ex) + abs(ey) < bd) { bd = abs(ex) + abs(ey); bj = j; }
+                        int d = abs(ex) + abs(ey) + pv->age * 4;
+                        if (d < bd) { bd = d; bj = j; }
                     }
-                    if (bj >= 0 && s_gl_prev_m[bj].valid) { ++found; if (!bm.valid) bm = s_gl_prev_m[bj]; }
+                    if (bj >= 0 && s_gl_prev_m[bj].valid) {
+                        ++found;
+                        used[bj] = true;
+                        if (!bm.valid) { bm = s_gl_prev_m[bj]; bmy = s_gl_prev_my[bj]; }
+                    }
                 }
                 if (!bm.valid || found * 2 < pieces) continue;
-                ease_band(&bm, motion_speed(&bm), false);
-                for (int i = 0; i < nv; ++i) {
-                    if (gl_find(parent, i) != r) continue;
-                    s_gdx[vis[i]] = (int8_t)lround(motion_speed(&bm));
-                    s_gdy[vis[i]] = 0;
-                    s_gl_ok[vis[i]] = true;
-                    s_gm[vis[i]] = bm;
-                }
-                continue;
+                sx = motion_speed(&bm);
+                sy = bmy.valid ? motion_speed(&bmy) : 0;
             }
-            /* the character's motion state: from the agreeing pieces' last frame */
-            BandMotion bm = { 0 };
-            for (int i = 0; i < nv && !bm.valid; ++i)
-                if (gl_find(parent, i) == r && has[i] && mx[i] == mx[top] && my[i] == my[top] && s_gl_prev_m[from[i]].valid)
-                    bm = s_gl_prev_m[from[i]];
-            ease_band(&bm, mx[top], false);
+            ease_band(&bm, sx, false);
+            ease_band(&bmy, sy, false);
             for (int i = 0; i < nv; ++i) {
                 if (gl_find(parent, i) != r) continue;
-                s_gdx[vis[i]] = (int8_t)mx[top];
-                s_gdy[vis[i]] = (int8_t)my[top];
+                s_gdx[vis[i]] = (int8_t)lround(sx);
+                s_gdy[vis[i]] = (int8_t)lround(sy);
                 s_gl_ok[vis[i]] = true;
                 s_gm[vis[i]] = bm;
-                s_gliding += mx[top] || my[top];
+                s_gmy[vis[i]] = bmy;
+                s_gliding += sx != 0 || sy != 0;
             }
         }
     }
-    s_gl_prev_n = 0;
+    /* Next frame's list: this frame's sprites, then the ghosts. */
+    GlSprite nxt[GL_MAX];
+    BandMotion nm[GL_MAX], nmy[GL_MAX];
+    int n = 0;
     for (int i = 0; i < nv; ++i) {
         const uint8_t *o = oam + vis[i] * 4;
-        s_gl_prev_m[s_gl_prev_n] = s_gm[vis[i]];
-        s_gl_prev[s_gl_prev_n++] = (GlSprite){ o[0], o[1], o[2], o[3] };
+        nm[n] = s_gm[vis[i]];
+        nmy[n] = s_gmy[vis[i]];
+        nxt[n++] = (GlSprite){ o[0], o[3], o[1], o[2], 0 };
     }
+    for (int j = 0; on && j < s_gl_prev_n && n < GL_MAX; ++j) {
+        const GlSprite *p = &s_gl_prev[j];
+        if (used[j] || p->age >= GL_GHOST_FRAMES || !s_gl_prev_m[j].valid) continue;
+        GlSprite g = *p;
+        g.age++;
+        g.x += (int)lround(motion_speed(&s_gl_prev_m[j])) - dx;   /* where it would be on screen now */
+        g.y += s_gl_prev_my[j].valid ? (int)lround(motion_speed(&s_gl_prev_my[j])) : 0;
+        nm[n] = s_gl_prev_m[j];
+        nm[n].d0 += nm[n].v;                                     /* its pictures went on gliding */
+        nm[n].x += motion_speed(&nm[n]);
+        nmy[n] = s_gl_prev_my[j];
+        if (nmy[n].valid) { nmy[n].d0 += nmy[n].v; nmy[n].x += motion_speed(&nmy[n]); }
+        nxt[n++] = g;
+    }
+    memcpy(s_gl_prev, nxt, sizeof(GlSprite) * (size_t)n);
+    memcpy(s_gl_prev_m, nm, sizeof(BandMotion) * (size_t)n);
+    memcpy(s_gl_prev_my, nmy, sizeof(BandMotion) * (size_t)n);
+    s_gl_prev_n = n;
 }
 
 static void smooth_reset(void)
@@ -495,6 +530,7 @@ static void smooth_reset(void)
     s_cam_band = -1;
     s_gl_prev_n = 0;
     memset(s_gl_prev_m, 0, sizeof(s_gl_prev_m));
+    memset(s_gl_prev_my, 0, sizeof(s_gl_prev_my));
     s_cam_dx = 0;
     s_phase = 0;
 }
@@ -569,7 +605,10 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
             double own = m->valid ? m->x - (m->d0 + m->v * s_phase) : s_gdx[slot] * q;
             own = own > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : own < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : own;
             gx = band_offset(s_cam_band, s_phase) - own;
-            gy = -s_gdy[slot] * q;
+            const BandMotion *my = &s_gmy[slot];
+            double owny = my->valid ? my->x - (my->d0 + my->v * s_phase) : s_gdy[slot] * q;
+            owny = owny > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : owny < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : owny;
+            gy = -owny;
         }
         int x0 = o[3] * k + (int)lround(gx * k) - c.left * k;
         int y0 = ytop * k + (int)lround(gy * k) - c.top * k;
