@@ -33,6 +33,15 @@
  *                 where the game put them on screen. 0: every sprite stays
  *                 where the game put it on screen.
  *                 Vertical scrolling is not glided yet.
+ *                 [Game] EmuThread (default 1): with PresentRate above 60,
+ *                 the next NES frame runs on a second core while the
+ *                 in-between pictures are shown (the engine's
+ *                 present_from_snapshot, as Blades of Steel). Without it
+ *                 (DD2 v1's way) the pacing log showed NG2's frames take
+ *                 6.7 ms (median) to 10-12 ms, the pictures can only come
+ *                 after that, and about a third of them were dropped:
+ *                 180 gave ~110 pictures a second, unevenly spaced. With it,
+ *                 in-between pictures read only what prepare() copied.
  *
  *   Picture size  [Game] PresentScale (default 4): the picture is always
  *                 drawn at this many times the NES size (constant, so the
@@ -87,6 +96,7 @@ static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
 static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
 static int  s_glide_saved = 1, s_glide = 1;
+static int  s_thread_saved = 1, s_thread = 1;     /* EmuThread: next frame on a 2nd core during in-between pictures */
 static CycHostExtras s_extras;                     /* defined at the end */
 
 static FILE *s_scroll_log, *s_oam_log, *s_ppu_log;
@@ -684,6 +694,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "PresentScale"))   s_scale = s_scale_saved = clampi(v, 1, SCALE_MAX);
     else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
+    else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
     s_crop = s_crop_saved;
 }
 
@@ -699,6 +710,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "PresentScale = %d\n", s_scale_saved);
     fprintf(f, "PresentRate = %d\n", s_rate_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
+    fprintf(f, "EmuThread = %d\n", s_thread_saved);
 }
 
 static void power_on(void *ctx)
@@ -732,6 +744,9 @@ static void frame_end(void *ctx)
         capture_on = true;
     }
     if (s_scroll_log) { write_scroll(f); fflush(s_scroll_log); }
+    s_extras.present_from_snapshot = s_thread && s_present_rate > 60;
+    if (s_present_rate > 60) prepare();   /* now, while the machine is idle: in-between
+                                             pictures may be drawn while the next frame runs */
     if (s_ppu_log) write_ppu(f);
     if (s_oam_log) {
         const uint8_t *oam = cyc_render_oam();
@@ -752,6 +767,7 @@ static const CycHostOption s_options[] = {
     { "--sprite-order",    true, "0|1: overlaps in the game's order / lower on screen in front" },
     { "--present-scale",   true, "K: picture scale 1-6 (default 4)" },
     { "--present-rate",    true, "N: pictures per second, e.g. 120 or 180 (0: one per frame)" },
+    { "--emu-thread",      true, "0|1: next frame on a second core during in-between pictures" },
     { "--char-glide",      true, "0|1: characters glide between frames (with --present-rate)" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
@@ -776,6 +792,7 @@ static bool option(void *ctx, const char *name, const char *value)
         s_extras.present_rate = (unsigned)s_present_rate;
         return true;
     }
+    if (!strcmp(name, "--emu-thread"))      return parse_int(value, 0, 1, &s_thread);
     if (!strcmp(name, "--char-glide"))      return parse_int(value, 0, 1, &s_glide);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
@@ -813,6 +830,10 @@ static const RecompRuntimeUiItem s_menu[] = {
       "With 120/180/240 pictures per second, Ryu and the enemies glide between the game's positions "
       "instead of hopping. Off: they stay where the game put them on screen.",
       RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
+    { "ng2.thread", "Smooth motion", "Second core",
+      "Runs the next NES frame on a second CPU core while the in-between pictures are shown, so they "
+      "are evenly spaced and none are skipped. Off: one core (pictures can only come after each frame).",
+      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng2.unlimit", "Picture", "No sprite flicker",
       "Draws every sprite every frame instead of the NES's 8 per line, so enemies, Ryu and his "
       "shadow clones stop flickering.",
@@ -846,6 +867,7 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
         for (int i = 0; i < 4; ++i) if (RATE_VALUES[i] == s_present_rate) *out = RATE_VALUES[i];
     }
     else if (key_is(it, "ng2.glide")) *out = s_glide;
+    else if (key_is(it, "ng2.thread")) *out = s_thread;
     else if (key_is(it, "ng2.order")) *out = s_order;
     else if (key_is(it, "ng2.crop")) *out = crop_preset();
     else return 0;
@@ -862,6 +884,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
         s_prepared = -1;
     }
     else if (key_is(it, "ng2.glide")) s_glide = s_glide_saved = v != 0;
+    else if (key_is(it, "ng2.thread")) s_thread = s_thread_saved = v != 0;
     else if (key_is(it, "ng2.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng2.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
@@ -875,7 +898,7 @@ static int menu_enabled(void *ctx, const RecompRuntimeUiItem *it)
 {
     (void)ctx;
     if (key_is(it, "ng2.order")) return s_unlimit;
-    if (key_is(it, "ng2.glide")) return s_present_rate > 60;
+    if (key_is(it, "ng2.glide") || key_is(it, "ng2.thread")) return s_present_rate > 60;
     return 1;
 }
 

@@ -125,3 +125,16 @@ STEP 3 (smooth motion v1), 2026-11-14
 - Not yet: vertical scrolling (climbing stages hop at 60), a low-lag mode.
 - Rewind turned off in build-play/config.ini (its snapshots slow a frame).
 - Test saves: Slot 01 = dark forest (lightning), Slot 02 = the train.
+
+STEP 3b (pacing), 2026-11-14 - pacing.log at 120/180/240, DD2 v1 way
+- NG2 frame (emu+ib): median 6.7 ms, 90% under 9.9, max 12.3 ms.
+- Drawing one in-between picture: 1.5 ms (draw + present): not the problem.
+- Without the emulation thread the in-between pictures can only follow the
+  frame's own picture, which comes 7-10 ms into the frame: almost every
+  frame dropped some (17,259 of 17,509 frames). 180 -> ~110, 240 -> ~160.
+  The uneven gaps (a 7-10 ms hole, then quick pictures) are the stutter.
+- Eased band motion (avg of 4 steps, 15% pull) did not fix the fence
+  shimmer by itself; re-check once pictures are evenly spaced.
+- Next: EmuThread (engine present_from_snapshot, as BOS), menu
+  "Second core", default on. Watch for DD2's problems: slow frames when the
+  thread lands on the other CCX, ~5 ms more input delay.
