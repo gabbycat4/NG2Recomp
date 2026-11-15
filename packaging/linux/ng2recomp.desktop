@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ninja Gaiden II Recompiled
+Comment=Native PC port of Ninja Gaiden II (NES); needs your own ROM
+Exec=ng2recomp
+Icon=ng2recomp
+Categories=Game;ActionGame;
+Terminal=false

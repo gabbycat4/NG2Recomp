@@ -515,7 +515,7 @@ static void glide_frame(bool on, int dx)
             uint16_t table = cyc_render_line_sprite_table(ln);
             for (int r = 0; r < (tall ? 16 : 8); ++r) {
                 uint16_t pat = sprite_pattern(o, tall, table, r);
-                px += __builtin_popcount(cyc_render_chr((uint16_t)(pat + (r & 7))) | cyc_render_chr((uint16_t)(pat + (r & 7) + 8)));
+                for (unsigned bits = cyc_render_chr((uint16_t)(pat + (r & 7))) | cyc_render_chr((uint16_t)(pat + (r & 7) + 8)); bits; bits &= bits - 1) ++px;   /* portable popcount (MSVC) */
             }
             solid[i] = px >= GL_MIN_PIXELS;
         }

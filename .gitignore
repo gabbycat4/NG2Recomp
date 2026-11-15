@@ -11,3 +11,5 @@ ng2_cyc*.c
 ng2_cyc_views.txt
 _to_delete/
 __pycache__/
+__pycache__/
+!packaging/**/*.png
