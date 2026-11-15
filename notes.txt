@@ -178,3 +178,15 @@ STEP 3e, 2026-11-14
   matching and grouping require the same palette (measured stable: every
   tile match in 6 stages kept its palette, except 76/12,000 in the sunset
   stage). User: controls feel fine with the second core. Keep NoSpriteLimit on.
+- PERIODIC SCROLL STUTTER FOUND (all rates): the HUD's scroll is X 0, Y
+  432-479; when the camera passes X 0 the playfield (Y 0 onward) continues
+  the HUD exactly, the HUD split "disappears" for a frame, bands merged and
+  the playfield's smoothing restarted. 237 times in the recorded play
+  (every 512 px of running). Same on the train when two layers line up.
+  Fix: splits seen in the last 30 frames are kept (SPLIT_HOLD).
+- Snow made lanterns jump: snowflakes (tiny sprites, lantern palette)
+  touched the lantern and joined its group. Sprites with fewer than 12
+  pixels no longer join a character (GL_MIN_PIXELS). Grid alignment was
+  not usable: 1/3 of touching same-palette pieces are off the 8 px grid.
+- Castle/sunset stage parallax (segments 60-61): line 48 band moves 1 px
+  every 4 frames, line 72 band 1 px every 8 frames. Very slow layers.

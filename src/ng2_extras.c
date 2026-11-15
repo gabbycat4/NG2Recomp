@@ -257,7 +257,7 @@ static int count_bands(void)
 
 
 /* ---- smooth motion: scroll bands and character glide ---- */
-enum { MAX_PF_BANDS = 8, SMOOTH_MAX_STEP = 8, GL_REACH = 10, GL_AGREE = 70 };
+enum { MAX_PF_BANDS = 8, SMOOTH_MAX_STEP = 8, GL_REACH = 10, GL_AGREE = 70, SPLIT_HOLD = 30, GL_MIN_PIXELS = 12 };
 typedef struct { int start, x; bool on; } Band;
 static Band   s_band[MAX_PF_BANDS], s_band_prev[MAX_PF_BANDS];
 static int    s_nband, s_nband_prev;           /* 0: nothing to glide (cinema, or the first frame) */
@@ -333,10 +333,22 @@ static void bands_frame(void)
     s_nband = 0;
     s_cam_dx = 0;
     memset(s_line_band, -1, sizeof(s_line_band));
+    /* A split the game really makes (the HUD at line 48, the train's
+     * layers) can look continuous for a frame when both sides happen to
+     * have the same scroll (the camera passing X 0 lines the playfield up
+     * with the HUD: every 512 px of running, 237 times in the recorded
+     * play). Merged, the playfield's smoothing restarted: a jump. So a
+     * split seen in the last SPLIT_HOLD frames is kept. */
+    static uint8_t split_age[NES_H];
+    static bool split_init;
+    if (!split_init) { memset(split_age, 255, sizeof(split_age)); split_init = true; }
     int starts[NES_H], n = 0;
     for (int y = 0; y < NES_H; ++y) {
         bool on = cyc_render_line_mask(y) & 0x08;
-        if (y == 0 || (on ? !continues(y) : (cyc_render_line_mask(y - 1) & 0x08) != 0)) starts[n++] = y;
+        bool real = y == 0 || (on ? !continues(y) : (cyc_render_line_mask(y - 1) & 0x08) != 0);
+        if (real) split_age[y] = 0;
+        else if (split_age[y] < 255) ++split_age[y];
+        if (real || (on && split_age[y] <= SPLIT_HOLD)) starts[n++] = y;
     }
     if (n > MAX_PF_BANDS || n >= CINEMA_BANDS) return;
     int biggest = -1, most = 0;
@@ -429,10 +441,26 @@ static void glide_frame(bool on, int dx)
         }
         int parent[64];
         int h = cyc_render_line_sprite16(120) ? 16 : 8;
+        /* Particles (snow, sparks: a sprite with only a few pixels) never
+         * join a character: a snowflake drifting past a lantern made the
+         * lantern take the snow's motion. They glide on their own. */
+        bool solid[64];
+        for (int i = 0; i < nv; ++i) {
+            const uint8_t *o = oam + vis[i] * 4;
+            int ln = clampi(o[0] + 1, 0, NES_H - 1), px = 0;
+            bool tall = cyc_render_line_sprite16(ln);
+            uint16_t table = cyc_render_line_sprite_table(ln);
+            for (int r = 0; r < (tall ? 16 : 8); ++r) {
+                uint16_t pat = sprite_pattern(o, tall, table, r);
+                px += __builtin_popcount(cyc_render_chr((uint16_t)(pat + (r & 7))) | cyc_render_chr((uint16_t)(pat + (r & 7) + 8)));
+            }
+            solid[i] = px >= GL_MIN_PIXELS;
+        }
         for (int i = 0; i < nv; ++i) parent[i] = i;
         for (int i = 0; i < nv; ++i)
             for (int j = i + 1; j < nv; ++j)
-                if (touching(oam + vis[i] * 4, oam + vis[j] * 4, h)) parent[gl_find(parent, i)] = gl_find(parent, j);
+                if (solid[i] && solid[j] && touching(oam + vis[i] * 4, oam + vis[j] * 4, h))
+                    parent[gl_find(parent, i)] = gl_find(parent, j);
         for (int r = 0; r < nv; ++r) {
             if (gl_find(parent, r) != r) continue;
             int m = 0, top = -1, topn = 0;
