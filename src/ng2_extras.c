@@ -363,6 +363,12 @@ static void bands_frame(void)
 
 typedef struct { uint8_t y, tile, attr, x; } GlSprite;
 static GlSprite s_gl_prev[64];
+/* Each character's eased world motion (like the bands): the soldiers walk
+ * in uneven 1,0,1,1,0 px steps and Ryu runs 1,2,1,2; drawn as is they hop
+ * and pause. The state follows the character from frame to frame through
+ * the sprite matches; every piece of a character shares it. */
+static BandMotion s_gl_prev_m[64];   /* parallel to s_gl_prev */
+static BandMotion s_gm[64];          /* per slot, this frame */
 static int      s_gl_prev_n, s_gliding;
 static int8_t   s_gdx[64], s_gdy[64];    /* per slot: its character's movement in the world this frame */
 static bool     s_gl_ok[64];
@@ -381,23 +387,25 @@ static void glide_frame(bool on, int dx)
     memset(s_gdx, 0, sizeof(s_gdx));
     memset(s_gdy, 0, sizeof(s_gdy));
     memset(s_gl_ok, 0, sizeof(s_gl_ok));
+    memset(s_gm, 0, sizeof(s_gm));
     s_gliding = 0;
     int vis[64], nv = 0;
     for (int slot = 0; slot < 64; ++slot) if (oam[slot * 4] < 0xEF) vis[nv++] = slot;
     if (on) {
-        int mx[64], my[64];
+        int mx[64], my[64], from[64];
         bool has[64];
         for (int i = 0; i < nv; ++i) {
             const uint8_t *o = oam + vis[i] * 4;
             int bd = 1 << 30;
             has[i] = false;
+            from[i] = -1;
             for (int j = 0; j < s_gl_prev_n; ++j) {
                 const GlSprite *p = &s_gl_prev[j];
                 if (p->tile != o[1] || ((p->attr ^ o[2]) & 0xC0)) continue;
                 int ex = o[3] - p->x + dx, ey = o[0] - p->y;
                 if (abs(ex) > GL_REACH || abs(ey) > GL_REACH) continue;
                 int d = abs(ex) + abs(ey);
-                if (d < bd) { bd = d; mx[i] = ex; my[i] = ey; has[i] = true; }
+                if (d < bd) { bd = d; mx[i] = ex; my[i] = ey; has[i] = true; from[i] = j; }
             }
         }
         int parent[64];
@@ -418,11 +426,18 @@ static void glide_frame(bool on, int dx)
                 if (k > topn) { topn = k; top = i; }
             }
             if (!m || topn * 100 < m * GL_AGREE) continue;
+            /* the character's motion state: from the agreeing pieces' last frame */
+            BandMotion bm = { 0 };
+            for (int i = 0; i < nv && !bm.valid; ++i)
+                if (gl_find(parent, i) == r && has[i] && mx[i] == mx[top] && my[i] == my[top] && s_gl_prev_m[from[i]].valid)
+                    bm = s_gl_prev_m[from[i]];
+            ease_band(&bm, mx[top], false);
             for (int i = 0; i < nv; ++i) {
                 if (gl_find(parent, i) != r) continue;
                 s_gdx[vis[i]] = (int8_t)mx[top];
                 s_gdy[vis[i]] = (int8_t)my[top];
                 s_gl_ok[vis[i]] = true;
+                s_gm[vis[i]] = bm;
                 s_gliding += mx[top] || my[top];
             }
         }
@@ -430,6 +445,7 @@ static void glide_frame(bool on, int dx)
     s_gl_prev_n = 0;
     for (int i = 0; i < nv; ++i) {
         const uint8_t *o = oam + vis[i] * 4;
+        s_gl_prev_m[s_gl_prev_n] = s_gm[vis[i]];
         s_gl_prev[s_gl_prev_n++] = (GlSprite){ o[0], o[1], o[2], o[3] };
     }
 }
@@ -440,6 +456,7 @@ static void smooth_reset(void)
     memset(s_bm, 0, sizeof(s_bm));
     s_cam_band = -1;
     s_gl_prev_n = 0;
+    memset(s_gl_prev_m, 0, sizeof(s_gl_prev_m));
     s_cam_dx = 0;
     s_phase = 0;
 }
@@ -510,10 +527,10 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
              * camera: Ryu running with the camera (same step) stays exactly
              * where the game puts him on screen, a still enemy moves with
              * the scenery, others in between. */
-            double lag = band_offset(s_cam_band, s_phase);
-            double rate = s_cam_dx ? lag / s_cam_dx : q;
-            rate = rate < 0 ? 0 : rate > 2 ? 2 : rate;
-            gx = lag - s_gdx[slot] * rate;
+            const BandMotion *m = &s_gm[slot];
+            double own = m->valid ? m->x - (m->d0 + m->v * s_phase) : s_gdx[slot] * q;
+            own = own > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : own < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : own;
+            gx = band_offset(s_cam_band, s_phase) - own;
             gy = -s_gdy[slot] * q;
         }
         int x0 = o[3] * k + (int)lround(gx * k) - c.left * k;

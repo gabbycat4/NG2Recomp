@@ -138,3 +138,13 @@ STEP 3b (pacing), 2026-11-14 - pacing.log at 120/180/240, DD2 v1 way
 - Next: EmuThread (engine present_from_snapshot, as BOS), menu
   "Second core", default on. Watch for DD2's problems: slow frames when the
   thread lands on the other CCX, ~5 ms more input delay.
+
+STEP 3c, 2026-11-14 - with EmuThread (pacing-thread.log, at 240)
+- Pictures per frame: 3 in-between (+1 own) on 11,362 of 14,417 frames,
+  2 on the rest: ~230-240 a second, evenly spaced. User: "best of the 3
+  ports now". Frame (emu+ib) median 8.1 ms, p99 13.5, 79 frames over 14 ms.
+- Enemy motion measured (oam logs, Act 1-1, world steps): soldiers walk in
+  uneven -1/0 px steps (~0.5-0.7 px a frame), Ryu 1,2,1,2. Raw glide made
+  them hop-and-pause (looks blurry). Now each character carries the bands'
+  eased motion (average of 4 steps, 15% pull) through the sprite matches.
+- Still to look at: fence shimmer, a stutter when the camera starts moving.
