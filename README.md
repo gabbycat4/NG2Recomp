@@ -42,6 +42,35 @@ Get the latest version from the
 
 The first time, the game asks for your ROM and checks it. No building needed.
 
+## Still softening (easy on the eyes)
+
+If starting and stopping on an LED/LCD monitor gives you a flash, a blur or
+eye strain, this is for you.
+
+**Why it happens.** A CRT or plasma flashes each picture briefly, so a
+picture looks equally sharp moving or still. An LED/LCD *holds* each picture
+until the next one. While the screen scrolls your eyes follow the motion,
+and a held picture smears slightly across your retina: moving pixel art
+looks a little soft. The moment the camera stops, the smear is gone and the
+picture snaps to razor sharp. The switch, soft to sharp at every stop and
+sharp to soft at every start, is what reads as a flash. Fine patterns (Act
+I's fences) show it most.
+
+**What the game does.** Still softening works from the other side: when the
+camera is still, the playfield gets a very light softening, close to how it
+looks while moving. As the camera speeds up, the softening fades out (the
+monitor's own motion softness takes over); as it slows down, it fades back
+in, over the same few frames as the camera easing. So the sharpness never
+changes suddenly. The status bar never moves, so it stays sharp.
+
+Menu **Picture -> Still softening**: Off / Light (30%) / **Medium (40%,
+default)** / Strong (50%). It changes at once, so you can compare while
+standing on the fences. It needs 120-240 pictures a second (menu Smooth
+motion -> Pictures per second). It works best with **Smooth motion ->
+Camera easing: Softest** (the default), which also eases the camera itself
+in and out of every start and stop. First built for our Final Fantasy
+Mystic Quest recomp, then Ninja Gaiden.
+
 ## Recommended settings
 
 The game starts with these already on, except two you set yourself:

@@ -230,3 +230,52 @@ Dec 13, 2026: engine df3b114, Camera easing (still-softening plan, steps 1-2)
   and stop. 10 frames + room: bump at the start, stop cut off -> not offered.
   tools/ease_sim.py over all 268 recorded segments: camera speed change
   mean 0.052 -> 0.017 px/frame (p99 0.73 -> 0.25).
+
+Dec 13, 2026: GPU layers (still-softening plan, step 3)
+- src/ng2_extras.c "GPU layers" section, from NG1 (itself from MM2):
+  sprite_glide_offset() pulled out of draw_smooth (same numbers), prepare
+  counter, ly_build / ly_layers / present_layers, NG2_LAYER_CHECK=1
+  self-check (every 60th frame, phases 0..3/4 in turn; 10-15 ms each: never
+  judge smoothness with it on). NG2 has no up/down scenery easing, so no
+  clamped edge rows. NEW vs NG1: the background layer carries 16 repeated
+  edge columns each side (draw_smooth repeats the edge column; NG1's layers
+  leave black there when shake + easing pass the crop).
+- tools/layer_harness.c: replays scroll + OAM logs through the real
+  ng2_extras.c (made-up background/CHR, every pixel distinct) and compares
+  the layers with draw_smooth at all 4 phases of every frame.
+  Scenery alone (LH_NOSPR=1): exact on 20 key segments, ~39,000 pictures
+  (HUD, train 15-19, boss shake 13, sunset 60-61, lightning 40/44, boss
+  rooms 184-185/262-263, cinema 3/12/32/107/128/183).
+  With sprites: 1-22% of pictures differ by tens-hundreds of 4x px, all
+  where two glide groups overlap (ownership is decided once a frame at
+  native size; NG1/MM2 have the same). Proof: LH_NOGLIDE=1 (one offset for
+  all sprites) -> exact on 16, 19, 60, also with sprites behind the
+  background. The made-up CHR is ~75% opaque, so real overlaps are rarer.
+
+Dec 13, 2026: Still softening (still-softening plan, step 4 - THE GOAL)
+- Ported from NG1: soften_frame() in frame_end after bands_frame (target =
+  strength x (1 - min(1, |eased camera v| / 1 px)), at most strength/6 a
+  frame), present_layers sets layer_soften (prev -> cur by phase) and
+  layer_soften_top. Config StillSoften (default 40), menu Picture -> Still
+  softening Off / 30 / 40 / 50, env NG2_STILL_SOFT (stderr "[ng2] still
+  softening N%"). Sideways speed only (no up/down scenery easing in NG2).
+- HUD kept sharp (lines 0-47) also WITHOUT a visible split: at X 0 (stage
+  starts) and in boss rooms (camera locked, one band for the whole fight)
+  the HUD is Y 192-239 and the playfield continues it from Y 240 at line 48.
+  Rule: line 0 at Y 192 and line 48 at Y 240 -> HUD. Harness (LH_SOFT=1):
+  HUD sharp on 598/598 frames of segment 6 (was 278: the stage start), boss
+  room 184 593/593, cinema 3 0/197 (whole picture softened, as NG1).
+- Fade on segment 6 (Softest): start 0.40 -> 0 over 6 frames, stop 0 ->
+  0.40 over 7, never more than 0.067 a frame.
+- README: "Still softening (easy on the eyes)" section (from NG1's).
+- User (Dec 13, screenshots): the HUD's item icon slid out of its brackets
+  when running right. It is two sprites at Y 23, X 104/112 that the game
+  holds still; the glide matched them in world coordinates like a
+  character, drawn up to the scenery's lag to the side (old Quick easing
+  ~1.5 px, Softest 6.75). Recorded play: that spot only ever held the
+  icon's 16 tile/flip combinations (138,737 frames); characters come near
+  the box in ~14,000 frames, never exactly there; 3,794 other sprite spots
+  lie fully in the HUD (jumps) - so not "every HUD sprite is fixed" (NG1's
+  first mistake, tore characters). Fix: hud_icon() sprites are left out of
+  glide_frame (drawn where the game puts them; Ryu can't pick up their
+  motion). Harness LH_ICON: icon offset max 5.1-5.5 px -> 0.000 (seg 6/7/16).
