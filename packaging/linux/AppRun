@@ -20,4 +20,6 @@ if [ "$(cat "$DATA/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -x "$DATA/bin/n
 fi
 
 cd "$DATA/bin" || exit 1
+# sdl2-compat loads SDL3 by name: use the bundled one beside it
+export LD_LIBRARY_PATH="$DATA/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$DATA/bin/ng2recomp" "$@"

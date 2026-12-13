@@ -288,3 +288,19 @@ Dec 13, 2026: step 5 - HideMouse; pacing left at 59.94
   dropped 455 vs 163 pictures). NG2's three runs at 240 / 59.94 today:
   98.1-99.8% of frames got all 4 pictures, no long bad stretch. If a stage
   lags: one A/B run with CYC_PACE_5994=0 (custom command) decides.
+
+Dec 13, 2026: step 6 - CachyOS AppImage (as NG1 / MM2)
+- tools/release/make_appimage.sh (NG1's, names changed): sdl2-compat + SDL3
+  bundled (rpath $ORIGIN), Freetype off, writes
+  NinjaGaiden2Recomp-x86_64.AppImage (AppImage Builder: any *.AppImage;
+  Plasma Test Runner matches "ninjagaiden2"). Needs ninjagaiden2.nes in the
+  project folder to build; refuses to package a ROM.
+- packaging/linux/AppRun: LD_LIBRARY_PATH to the bundled SDL3 (sdl2-compat
+  loads it by name) - NG1 has it, NG2's AppRun did not.
+- .github/workflows/release.yml: NG1's (manual + tags, cachyos/cachyos
+  container, Linux only); the Windows + Ubuntu 22.04 jobs are gone (git
+  history has them; v1.0.0's files stay on its release page).
+- KNOWN: config.ini lives BESIDE the .AppImage. A fresh one = 60 pictures +
+  engine VSync on: still softening off, and 240 with VSync on crawls (NG1,
+  Dec 12). Fix comes with step 7 (Screen preset sets VSync/linear/rate).
+  Until then: one folder per game, copy build-play/config.ini beside it.
