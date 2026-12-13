@@ -108,6 +108,20 @@ static int  s_unlimit_saved = 1, s_unlimit = 1;
 static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
 static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
+/* A FRESH config (no PresentRate yet, e.g. a new AppImage folder) starts at
+ * 240 pictures with VSync and the linear filter off. The engine's fresh
+ * defaults (60 pictures, VSync on) left still softening off, and 240 with
+ * VSync still on crawls (NG1, Dec 12). The engine applies VSync every frame
+ * from its settings, so setting it at power-on works. */
+static bool s_rate_in_config;
+#if defined(__GNUC__)
+/* the window's settings (cyc_sdl.c); absent in builds without a window */
+extern void cyc_host_display_set(int vsync, int integer_scale, int linear_filter) __attribute__((weak));
+#define NG2_HAVE_DISPLAY_SET (cyc_host_display_set != NULL)
+#else
+#define NG2_HAVE_DISPLAY_SET 0
+static void cyc_host_display_set(int vsync, int integer_scale, int linear_filter) { (void)vsync; (void)integer_scale; (void)linear_filter; }
+#endif
 static int  s_glide_saved = 1, s_glide = 1;
 static int  s_thread_saved = 1, s_thread = 1;
 /* CameraEasing (menu Smooth motion -> Camera easing): 0 Quick, 1 Gentle,
@@ -1376,7 +1390,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "NoSpriteLimit"))  s_unlimit = s_unlimit_saved = v != 0;
     else if (!strcmp(key, "SpriteOrder"))    s_order = s_order_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "PresentScale"))   s_scale = s_scale_saved = clampi(v, 1, SCALE_MAX);
-    else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
+    else if (!strcmp(key, "PresentRate"))  { s_present_rate = s_rate_saved = clampi(v, 0, 1000); s_rate_in_config = true; }
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
@@ -1408,6 +1422,15 @@ static void save_settings(void *ctx, FILE *f)
 static void power_on(void *ctx)
 {
     (void)ctx;
+    {   /* a fresh config: 240 pictures, VSync and linear filter off (see s_rate_in_config) */
+        static int once;
+        if (!once++ && !s_rate_in_config) {
+            s_present_rate = s_rate_saved = 240;
+            s_extras.present_rate = 240;
+            if (NG2_HAVE_DISPLAY_SET) cyc_host_display_set(0, -1, 0);
+            fprintf(stderr, "[ng2] fresh settings: 240 pictures a second, VSync off\n");
+        }
+    }
     {
         static int told;
         const char *e = getenv("NG2_STILL_SOFT");

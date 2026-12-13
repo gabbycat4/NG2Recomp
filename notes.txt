@@ -304,3 +304,11 @@ Dec 13, 2026: step 6 - CachyOS AppImage (as NG1 / MM2)
   engine VSync on: still softening off, and 240 with VSync on crawls (NG1,
   Dec 12). Fix comes with step 7 (Screen preset sets VSync/linear/rate).
   Until then: one folder per game, copy build-play/config.ini beside it.
+
+Dec 13, 2026: step 7 (Screen switch / 60 Hz TV) SKIPPED - the plasma PC and
+TV are broken. Only its fresh-config part was kept:
+- A config.ini without PresentRate (a new AppImage folder) starts at 240
+  pictures, VSync off, linear filter off (cyc_host_display_set, weak; the
+  engine applies VSync every frame). stderr "[ng2] fresh settings: ...".
+  Before: 60 pictures + VSync on = still softening off; 240 with VSync on
+  crawls (NG1, Dec 12).
