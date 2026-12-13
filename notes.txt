@@ -279,3 +279,12 @@ Dec 13, 2026: Still softening (still-softening plan, step 4 - THE GOAL)
   first mistake, tore characters). Fix: hud_icon() sprites are left out of
   glide_frame (drawn where the game puts them; Ryu can't pick up their
   motion). Harness LH_ICON: icon offset max 5.1-5.5 px -> 0.000 (seg 6/7/16).
+
+Dec 13, 2026: step 5 - HideMouse; pacing left at 59.94
+- HideMouse ([Game], default 1): NG1's mouse_idle() (BLANK pointer via
+  SDL_SetCursor, never SDL_ShowCursor(SDL_DISABLE): that made NG1's
+  emulation thread 10 -> 25 ms). Called from present() and present_layers().
+- Plain 60 pacing (NG1 item 3) NOT added: NG1 needed it for 2-1 (59.94
+  dropped 455 vs 163 pictures). NG2's three runs at 240 / 59.94 today:
+  98.1-99.8% of frames got all 4 pictures, no long bad stretch. If a stage
+  lags: one A/B run with CYC_PACE_5994=0 (custom command) decides.
