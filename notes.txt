@@ -205,3 +205,28 @@ STEP 4, 2026-11-14 (user: stutter gone, played to 3-2, "best of the 3 ports")
 - Save-state pictures work (the engine saves a .thumb with every save from
   the F7 menu); slots 01/02 were copied in by hand without one. Added
   .thumb files for them from the recorded play's screenshots.
+
+Dec 13, 2026: engine df3b114, Camera easing (still-softening plan, steps 1-2)
+- Engine 1f57896 -> df3b114 (NG1's: a24b60f + still softening). ng2_extras.c
+  compiled unchanged; recomp-ui stays 1fb529b (DD2 runs a24b60f with it).
+  Recorder run RecompRuns/NG2-2026-12-13_0231 (145 s, 240, 59.94 pacing):
+  98% of frames all 4 pictures, emu median 7.8 ms (Nov: 8.1), none dropped.
+  Open: 4 stalls of 50-100 ms (at 12 / 64 / 70 / 77 s; old engine logs had
+  0-2 in 4-5 min) and 3 stretches of 4.5 ms pictures (14 / 70-75 / 92-94 s,
+  looks like a menu or toast drawn on top). Watch for them in the next runs.
+- Camera easing (menu Smooth motion -> Camera easing, config CameraEasing,
+  --camera-easing): Quick (the old 4-step easing) / Gentle 6 / Softest 8
+  (default), NG1's ease_band + "HUD split kept once seen" (line 48) + new
+  bands start at rest.
+- FOUND: the 8 px limit was applied at the frame's END, but the frame's own
+  picture (phase 0) comes after the game's next step. NG1's Softest+ (10)
+  trails 6.75 + 2 = 8.75 px there on the 1,2 rhythm -> band_offset clamps ->
+  every other frame one picture stands still, the next jumps 3.5 px (4x):
+  a 30 Hz judder while running. NG1 v1.2.0 HAS THIS (to fix there too).
+  And the train's ground (7 px a frame) would hop 7 px a frame with any
+  moving average. Fix: room = 8 - max(last 2 steps); the picture may trail
+  at most that at the frame's end. tools/ease_rule.py: Softest + room is
+  even for camera 1,2, sky 1,0, layers 2 and 7 px, smooth 8-frame start
+  and stop. 10 frames + room: bump at the start, stop cut off -> not offered.
+  tools/ease_sim.py over all 268 recorded segments: camera speed change
+  mean 0.052 -> 0.017 px/frame (p99 0.73 -> 0.25).

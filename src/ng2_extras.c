@@ -104,6 +104,9 @@ static int  s_scale_saved = 4, s_scale = 4;
 static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
 static int  s_glide_saved = 1, s_glide = 1;
 static int  s_thread_saved = 1, s_thread = 1;
+/* CameraEasing (menu Smooth motion -> Camera easing): 0 Quick, 1 Gentle,
+ * 2 Softest (default). See ease_band(). */
+static int  s_ease_saved = 2, s_ease = 2;
 static int  s_shake_saved = 0, s_shake = 0;       /* ScreenShake: 1 as the game, 0 (default) steady */     /* EmuThread: next frame on a 2nd core during in-between pictures */
 static CycHostExtras s_extras;                     /* defined at the end */
 
@@ -277,14 +280,35 @@ static int    s_nband, s_nband_prev;           /* 0: nothing to glide (cinema, o
 static int    s_band_dx[MAX_PF_BANDS];
 /* Each band's eased motion. The game's camera steps 1,2,1,2 px (1.5 px a
  * frame), the train's sky 1,0,1,0: drawn as is, the speed changes 30 times
- * a second, which fine patterns (the fences) show as shimmer. The picture
- * instead moves at the band's average speed over the last 4 frames, pulled
- * gently (15% a frame) toward one step behind the game, never past the
- * game's own position, and at most 8 px behind (the edge crop). Measured on
- * the recorded play: the speed's frame-to-frame change drops from ~0.75 to
- * ~0.13 px, at most ~3 px behind. */
-enum { EASE_N = 4 };
-typedef struct { double x, d0, v; double hist[EASE_N]; bool valid; } BandMotion;
+ * a second, which fine patterns (the fences) show as shimmer.
+ * CameraEasing (ported from Ninja Gaiden 1, Dec 13):
+ *   0 Quick - the average of the last 4 steps, pulled gently (15% a frame)
+ *     toward one step behind (NG2's easing before Dec 13; characters always
+ *     use it, so Ryu and the enemies are drawn where they are);
+ *   1 Gentle / 2 Softest (default) - the scenery follows the moving average
+ *     of the game's last 6 / 8 positions: a start ramps up over 6 / 8 frames
+ *     (Softest: 0.12, 0.38, 0.5 ... 1.5 px a frame), a stop ramps down the
+ *     same way, a run is exactly 1.5 px a frame. Ninja Gaiden's camera goes
+ *     from rest to full speed in one frame; on an LED at 240 pictures the
+ *     fences showed that as a flash at every start and stop.
+ * Never past the game's position, and never more than 8 px behind (the edge
+ * crop) at ANY picture of the frame: the frame's own picture (phase 0) comes
+ * after the game's next step, so the picture may trail at most 8 px minus
+ * that step at the frame's end (room = 8 - the larger of the last 2 steps).
+ * NG1's Softest+ (10 frames) trails 6.75 + 2 = 8.75 px at phase 0 on the
+ * 1,2 rhythm: clamped there, every other frame one picture stood still and
+ * the next jumped 3.5 px (4x). And a fast layer (the train's ground, 7 px a
+ * frame) would have hopped 7 px once a frame. Simulated on the recorded
+ * play (tools/ease_sim.py, tools/ease_rule.py): with the room rule Softest, the
+ * train's 0.5 / 2 / 7 px layers and starts/stops are all evenly spaced; a
+ * 10-frame window cannot fit (bump at the start, cut-off stop): not offered. */
+enum { EASE_N = 4, EASE_MAX = 8 };
+/* hist: the last EASE_MAX steps, newest last. run: the last steady run's speed. */
+typedef struct { double x, d0, v; double hist[EASE_MAX]; bool valid; double run; } BandMotion;
+/* bands_frame() sets s_ease_on to CameraEasing while it eases the bands;
+ * 0 (Quick) everywhere else (characters). */
+static int s_ease_on;
+static int ease_window(void) { return s_ease_on == 2 ? 8 : s_ease_on == 1 ? 6 : EASE_N; }
 static BandMotion s_bm[MAX_PF_BANDS], s_bm_prev[MAX_PF_BANDS];
 static const double EASE_GAIN = 0.15;
 
@@ -292,25 +316,55 @@ static void ease_band(BandMotion *m, double d, bool jump)
 {
     if (jump || !m->valid) {
         m->x = 0;
-        m->d0 = jump ? 0 : -d;                     /* new: one step behind, at speed */
-        for (int i = 0; i < EASE_N; ++i) m->hist[i] = jump ? 0 : d;
+        /* new: where the last picture was (the game's previous position).
+         * (NG1: -d put it two steps behind; a band starting from rest with no
+         * history jerked back 2 px before moving: the fence flashed.) */
+        m->d0 = 0;
+        double sp = s_ease_on ? fabs(d) : fabs(d) <= 2 ? 1.5 : fabs(d);  /* at running speed (see below) */
+        for (int i = 0; i < EASE_MAX; ++i) m->hist[i] = jump || d == 0 ? 0 : d > 0 ? sp : -sp;
+        /* Gentle/Softest: as if it had moved at this speed for the whole
+         * window, so the picture already trails by the moving average's lag. */
+        if (s_ease_on && !jump) m->d0 = -d * (ease_window() - 1) / 2.0;
         m->valid = true;
         if (jump) { m->v = 0; return; }
     } else {
         m->d0 += m->v;                             /* where last frame's pictures ended */
+        /* Quick, starting from rest: Ryu and the camera go from 0 to full
+         * speed at once; averaged with the zeros before it the picture crept
+         * off, fell behind and wobbled catching up. A start begins at the
+         * last run's speed (1.5 the first time). */
+        bool rest = m->hist[EASE_MAX - 1] == 0 && fabs(m->x - m->d0) < 0.01;
+        if (!s_ease_on && rest && d != 0) {
+            double sp = m->run > 0 ? m->run : (fabs(d) <= 2 ? 1.5 : fabs(d));
+            for (int i = 0; i < EASE_MAX; ++i) m->hist[i] = d > 0 ? sp : -sp;
+        }
     }
     m->x += d;
-    for (int i = 0; i < EASE_N - 1; ++i) m->hist[i] = m->hist[i + 1];
-    m->hist[EASE_N - 1] = d;
+    for (int i = 0; i < EASE_MAX - 1; ++i) m->hist[i] = m->hist[i + 1];
+    m->hist[EASE_MAX - 1] = d;
+    int win = ease_window();
     double avg = 0;
-    for (int i = 0; i < EASE_N; ++i) avg += m->hist[i];
-    avg /= EASE_N;
+    for (int i = EASE_MAX - win; i < EASE_MAX; ++i) avg += m->hist[i];
+    avg /= win;
+    {   /* remember a steady run's speed (the last 4 steps one way) */
+        bool same = true;
+        for (int i = EASE_MAX - EASE_N; i < EASE_MAX; ++i)
+            same = same && m->hist[i] != 0 && (m->hist[i] > 0) == (m->hist[EASE_MAX - 1] > 0);
+        if (same && !jump) {
+            double a4 = 0;
+            for (int i = EASE_MAX - EASE_N; i < EASE_MAX; ++i) a4 += m->hist[i];
+            m->run = fabs(a4 / EASE_N);
+        }
+    }
     double e = m->x - m->d0;                       /* how far the picture is behind the game */
-    double v = avg + EASE_GAIN * (e - avg);
+    double v = s_ease_on ? avg : avg + EASE_GAIN * (e - avg);
     if (e >= 0) v = v < 0 ? 0 : v > e ? e : v;    /* never past the game's position */
     else        v = v > 0 ? 0 : v < e ? e : v;
-    if (e - v > SMOOTH_MAX_STEP) v = e - SMOOTH_MAX_STEP;   /* never more than 8 px behind */
-    if (e - v < -SMOOTH_MAX_STEP) v = e + SMOOTH_MAX_STEP;
+    /* never more than 8 px behind at the next frame's first picture either */
+    double room = SMOOTH_MAX_STEP - fmax(fabs(m->hist[EASE_MAX - 1]), fabs(m->hist[EASE_MAX - 2]));
+    if (room < 0) room = 0;
+    if (e - v > room) v = e - room;
+    if (e - v < -room) v = e + room;
     m->v = v;
 }
 
@@ -383,7 +437,23 @@ static void shake_lines(void)
     s_line_have = true;
 }
 
+/* Ninja Gaiden II's HUD always ends at line 48. At the stage's left edge
+ * (X 0, Act 1-1's start, respawns) the playfield continues the HUD exactly
+ * (HUD Y 432-479, playfield from Y 0) and the split vanishes for as long as
+ * the camera rests there; kept for good once seen, so the camera's easing is
+ * already running when it starts to move (NG1: line 56). */
+enum { HUD_SPLIT_LINE = 48 };
+static bool s_hud_split_seen;
+static void bands_frame_eased(void);
+
 static void bands_frame(void)
+{
+    s_ease_on = s_ease;
+    bands_frame_eased();
+    s_ease_on = 0;
+}
+
+static void bands_frame_eased(void)
 {
     shake_lines();
     memcpy(s_band_prev, s_band, sizeof(s_band));
@@ -409,7 +479,9 @@ static void bands_frame(void)
         bool real = y == 0 || (on ? !continues(y) : (cyc_render_line_mask(y - 1) & 0x08) != 0);
         if (real) split_age[y] = 0;
         else if (split_age[y] < 255) ++split_age[y];
-        if (real || (on && split_age[y] <= SPLIT_HOLD)) starts[n++] = y;
+        if (real && y == HUD_SPLIT_LINE) s_hud_split_seen = true;
+        if (real || (on && (split_age[y] <= SPLIT_HOLD || (y == HUD_SPLIT_LINE && s_hud_split_seen))))
+            starts[n++] = y;
     }
     if (n > MAX_PF_BANDS || n >= CINEMA_BANDS) return;
     int biggest = -1, most = 0;
@@ -428,6 +500,9 @@ static void bands_frame(void)
                 s_bm[b] = s_bm_prev[j];
                 ease_band(&s_bm[b], s_band_dx[b], jump);
             }
+        /* A band seen for the first time starts at rest: its first steps
+         * then ease in like any start. */
+        if (on && !s_bm[b].valid) ease_band(&s_bm[b], 0, false);
         for (int y = y0; y < y1; ++y) s_line_band[y] = (int8_t)b;
         if (on && y1 - y0 > most) { most = y1 - y0; biggest = b; }
     }
@@ -467,7 +542,7 @@ static bool touching(const uint8_t *a, const uint8_t *b, int h)
 static double motion_speed(const BandMotion *m)
 {
     double a = 0;
-    for (int i = 0; i < EASE_N; ++i) a += m->hist[i];
+    for (int i = EASE_MAX - EASE_N; i < EASE_MAX; ++i) a += m->hist[i];
     return a / EASE_N;
 }
 
@@ -889,6 +964,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
+    else if (!strcmp(key, "CameraEasing"))   s_ease = s_ease_saved = clampi(v, 0, 2);
     s_crop = s_crop_saved;
 }
 
@@ -906,6 +982,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
     fprintf(f, "ScreenShake = %d\n", s_shake_saved);
+    fprintf(f, "CameraEasing = %d\n", s_ease_saved);
 }
 
 static void power_on(void *ctx)
@@ -964,6 +1041,7 @@ static const CycHostOption s_options[] = {
     { "--present-rate",    true, "N: pictures per second, e.g. 120 or 180 (0: one per frame)" },
     { "--screen-shake",    true, "0|1: hold the screen steady when the game shakes it / shake as the game" },
     { "--emu-thread",      true, "0|1: next frame on a second core during in-between pictures" },
+    { "--camera-easing",   true, "0|1|2: scenery easing Quick / Gentle / Softest (with --present-rate)" },
     { "--char-glide",      true, "0|1: characters glide between frames (with --present-rate)" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
@@ -991,6 +1069,7 @@ static bool option(void *ctx, const char *name, const char *value)
     if (!strcmp(name, "--screen-shake"))    return parse_int(value, 0, 1, &s_shake);
     if (!strcmp(name, "--emu-thread"))      return parse_int(value, 0, 1, &s_thread);
     if (!strcmp(name, "--char-glide"))      return parse_int(value, 0, 1, &s_glide);
+    if (!strcmp(name, "--camera-easing"))   return parse_int(value, 0, 2, &s_ease);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
     FILE **fp = !strcmp(name, "--scroll-log") ? &s_scroll_log
@@ -1014,6 +1093,7 @@ static bool option(void *ctx, const char *name, const char *value)
 
 static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
 static const int RATE_VALUES[] = { 0, 120, 180, 240 };
+static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest" };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
 static const Crop CROP_PRESETS[] = { { 0, 0, 0, 0 }, { 8, 8, 8, 8 }, { 12, 12, 12, 12 } };
@@ -1027,6 +1107,11 @@ static const RecompRuntimeUiItem s_menu[] = {
       "With 120/180/240 pictures per second, Ryu and the enemies glide between the game's positions "
       "instead of hopping. Off: they stay where the game put them on screen.",
       RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
+    { "ng2.ease", "Smooth motion", "Camera easing",
+      "How the scenery starts and stops moving between the game's positions. Softest: the camera "
+      "speeds up and slows down over 8 frames, so fences and fine patterns don't flash on an LED "
+      "monitor at every start and stop. Quick: almost at once, like the game.",
+      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, EASE_CHOICES, 3, NULL },
     { "ng2.thread", "Smooth motion", "Second core",
       "Runs the next NES frame on a second CPU core while the in-between pictures are shown, so they "
       "are evenly spaced and none are skipped. Off: one core (pictures can only come after each frame).",
@@ -1069,6 +1154,7 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     }
     else if (key_is(it, "ng2.glide")) *out = s_glide;
     else if (key_is(it, "ng2.thread")) *out = s_thread;
+    else if (key_is(it, "ng2.ease")) *out = s_ease;
     else if (key_is(it, "ng2.shake")) *out = s_shake;
     else if (key_is(it, "ng2.order")) *out = s_order;
     else if (key_is(it, "ng2.crop")) *out = crop_preset();
@@ -1087,6 +1173,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     }
     else if (key_is(it, "ng2.glide")) s_glide = s_glide_saved = v != 0;
     else if (key_is(it, "ng2.thread")) s_thread = s_thread_saved = v != 0;
+    else if (key_is(it, "ng2.ease")) s_ease = s_ease_saved = clampi(v, 0, 2);
     else if (key_is(it, "ng2.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng2.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng2.crop")) {
@@ -1101,7 +1188,7 @@ static int menu_enabled(void *ctx, const RecompRuntimeUiItem *it)
 {
     (void)ctx;
     if (key_is(it, "ng2.order")) return s_unlimit;
-    if (key_is(it, "ng2.glide") || key_is(it, "ng2.thread")) return s_present_rate > 60;
+    if (key_is(it, "ng2.glide") || key_is(it, "ng2.thread") || key_is(it, "ng2.ease")) return s_present_rate > 60;
     return 1;
 }
 
