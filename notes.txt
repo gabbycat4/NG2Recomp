@@ -312,3 +312,13 @@ TV are broken. Only its fresh-config part was kept:
   engine applies VSync every frame). stderr "[ng2] fresh settings: ...".
   Before: 60 pictures + VSync on = still softening off; 240 with VSync on
   crawls (NG1, Dec 12).
+- Step 8 (NG1's glide fixes) SKIPPED after measuring: status-bar anchoring
+  is not needed (NG2 never fixed HUD sprites, so nothing tears; the item
+  icon has its own rule). Pose swaps (tools/layer_harness.c LH_POSE, all
+  268 segments): enemies > 4 px from the game's spot in 4.6% of sprite-
+  pictures, 88% of them fast movers (designed trail); slow ones 0.53%,
+  mostly snowflakes (tile $71, segments 21-39). User: no enemy problems
+  seen. Fix a case only when one is marked in a recording.
+- Step 9 (game over flash) SKIPPED: user - NG2 has no harsh game-over flash.
+- v1.1.0: README (features, Linux-only download, 240 start, settings
+  table, troubleshooting) and packaging/RELEASE_NOTES.md.

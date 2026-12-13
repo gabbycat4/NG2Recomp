@@ -7,7 +7,12 @@ of the real console, with additions the NES could never do:
 
 - **120 / 180 / 240 pictures a second.** In-between pictures for
   high-refresh and FreeSync / G-Sync monitors, drawn at 4x resolution so
-  things can move a quarter of a NES pixel at a time.
+  things can move a quarter of a NES pixel at a time, put together by the
+  graphics card.
+- **Still softening: easy on the eyes on LED/LCD monitors.** No flash at
+  every start and stop (see below).
+- **Camera easing.** The scenery speeds up and slows down gently at every
+  start and stop instead of jumping to full speed.
 - **Smooth scrolling, layer by layer.** Every scrolling layer glides on its
   own: the playfield, and each layer of the train in Act 2 (sky, hills,
   train, tracks). The camera's uneven 1,2,1,2 px steps are evened out.
@@ -35,10 +40,16 @@ program checks it is the right one before it runs.
 Get the latest version from the
 [Releases page](https://github.com/gabbycat4/NG2Recomp/releases/latest):
 
-- **Windows:** `NG2Recomp-Windows-x64.zip`. Extract it, double-click
-  `ng2recomp.exe`.
-- **Linux:** `NG2Recomp-x86_64.AppImage`. Mark it executable (right-click,
-  Properties, Permissions, or `chmod +x`), then double-click it.
+- **Linux:** `NinjaGaiden2Recomp-x86_64.AppImage`. Mark it executable
+  (right-click, Properties, Permissions, or `chmod +x`), then double-click it.
+  It is built on CachyOS with a current SDL inside (native Wayland, better
+  controller support), so it needs a current system: CachyOS, Arch, the
+  latest Fedora and similar. On Ubuntu/Mint, build it yourself (see Building).
+  The game keeps its `config.ini` **next to the AppImage file**, so give it a
+  folder of its own.
+- **Windows:** v1.0.0's `NG2Recomp-Windows-x64.zip` stays on the Releases
+  page; newer versions are Linux only (they could not be tested on
+  Windows). Fork the repository and build it yourself if you like.
 
 The first time, the game asks for your ROM and checks it. No building needed.
 
@@ -73,34 +84,41 @@ Mystic Quest recomp, then Ninja Gaiden.
 
 ## Recommended settings
 
-The game starts with these already on, except two you set yourself:
-**Pictures per second** starts at 60, because only high-refresh monitors
-benefit from more, and the game opens in a window (press **F11** for
-fullscreen). In game, press **Escape** (or the right shoulder button) for the
-menu:
+The game starts with these already on: a new install opens at **240
+pictures a second with VSync off**, for a high-refresh FreeSync/G-Sync
+monitor. On a 60 Hz monitor, set **Pictures per second** to 60. The game
+opens in a window (press **F11** for fullscreen). In game, press **Escape**
+(or the right shoulder button) for the menu:
 
 | Menu | Setting | Recommended |
 |---|---|---|
 | Smooth motion | Pictures per second | **240** or **180** on a 240 Hz FreeSync/G-Sync monitor; your monitor's rate or lower otherwise; **60 (off)** on a 60 Hz monitor |
+| Smooth motion | Camera easing | **Softest** |
 | Smooth motion | Character glide | **On** |
 | Smooth motion | Second core | **On** |
+| Picture | Still softening | **Medium (40%)** on an LED/LCD monitor; try Light or Strong |
 | Picture | Screen shake | **Off** (steady), or On for the original shake |
 | Picture | No sprite flicker | **On** |
 | Picture | Edge crop | **Standard** |
 | Graphics | VSync | **Off** with FreeSync/G-Sync; **On** without |
 | Display | Fullscreen | On (**F11** toggles) |
 
-Settings are saved in `config.ini` beside the program.
+Settings are saved in `config.ini` beside the program (beside the AppImage
+file for the AppImage).
 
 ## Troubleshooting
 
 - **Stutter at 120/180/240:** check that VSync is Off and your monitor's
   FreeSync/G-Sync (on KDE: Adaptive sync *Always*) is on, and that
   **Second core** is On. Close busy programs.
-- **Windows SmartScreen** warns about an unknown publisher: *More info*,
-  then *Run anyway*.
-- **The AppImage won't start** on an older Linux: install FUSE 2
-  (`sudo apt install libfuse2`) or run it with `--appimage-extract-and-run`.
+- **The game crawls or input feels dead:** VSync is On while the game shows
+  240 pictures a second. Menu Graphics -> VSync Off (with FreeSync/G-Sync),
+  or Pictures per second -> 60.
+- **The AppImage won't start** on an older Linux: it needs a current system
+  (CachyOS, Arch, the latest Fedora); build it yourself on Ubuntu/Mint. If it
+  says FUSE is missing, run it with `--appimage-extract-and-run`.
+- **Windows (v1.0.0's zip) SmartScreen** warns about an unknown publisher:
+  *More info*, then *Run anyway*.
 - **Wrong ROM:** the game only accepts the USA release; other dumps are
   refused before the game starts.
 

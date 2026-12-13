@@ -109,6 +109,16 @@ int main(int argc, char **argv)
         H_frame = f;
         ++frames;
         frame_end(NULL);
+        if (getenv("LH_POSE")) {   /* enemies (palette 1-3): own glide = drawn spot - the game's spot on the eased scenery */
+            static long n, far4, far2, far_slow; static double mx;
+            for (int i = 0; i < 64; ++i) { const uint8_t *o = cyc_render_oam() + i * 4; if (o[0] >= 0xEF || !(o[2] & 3) || hud_icon(o)) continue;
+                for (int ph = 0; ph < 4; ++ph) { double gx, gy; sprite_glide_offset(i, ph * 0.25, &gx, &gy);
+                    double ox = s_gl_ok[i] ? gx - band_offset(s_cam_band, ph * 0.25) : 0, d = fmax(fabs(ox), fabs(gy));
+                    ++n; far2 += d > 2; far4 += d > 4; if (d > mx) mx = d;
+                    if (d > 4) { double sp = fmax(s_gm[i].valid ? fabs(motion_speed(&s_gm[i])) : 0, s_gmy[i].valid ? fabs(motion_speed(&s_gmy[i])) : 0);
+                        static long slow; slow += sp < 2.5; if (getenv("LH_POSE")[0] == 'v' && sp < 2.5) printf("  slow far f%ld ph%d t%02x a%02x x%d y%d off %.2f,%.2f speed %.2f\n", f, ph, o[1], o[2], o[3], o[0], ox, gy, sp);
+                        if (ph == 3 && i == 63) {} printf(""); far_slow = slow; } } }
+            printf("P %ld %ld %ld %.2f slow %ld\n", n, far2, far4, mx, far_slow); continue; }
         if (getenv("LH_ICON")) { static double mx; static long ni; for (int sl = 0; sl < 64; ++sl) { const uint8_t *o = cyc_render_oam() + sl * 4; if (o[0] != 23 || (o[3] != 104 && o[3] != 112)) continue;
                 for (int ph = 0; ph < 4; ++ph) { double gx, gy; sprite_glide_offset(sl, ph * 0.25, &gx, &gy); if (fabs(gx) > mx) mx = fabs(gx); if (fabs(gy) > mx) mx = fabs(gy); ++ni; } }
             if (getenv("LH_ICON")[0] == 'p') printf("I %ld %.3f\n", ni, mx); continue; }
